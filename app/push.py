@@ -16,7 +16,7 @@ from zoneinfo import ZoneInfo
 
 from .db import connect
 
-log = logging.getLogger("survive.push")
+log = logging.getLogger("holdout.push")
 SENT: list[dict] = []
 
 

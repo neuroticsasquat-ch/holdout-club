@@ -1,5 +1,5 @@
 [project]
-name = "survive-the-season"
+name = "holdout-club"
 version = "0.1.0"
 description = "Keep score on avoid-the-thing challenges, like Whamageddon, with a group"
 readme = "README.md"

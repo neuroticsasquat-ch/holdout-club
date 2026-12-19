@@ -1,6 +1,6 @@
 // Caches the app shell so it opens instantly and installs as a PWA.
 // API calls always go to the network, so scores are never stale.
-const CACHE = 'survive-v4';
+const CACHE = 'holdout-v5';
 const SHELL = ['/', '/static/styles.css', '/static/app.js', '/static/icon.svg', '/static/icon-192.png', '/static/icon-512.png', '/manifest.webmanifest'];
 
 self.addEventListener('install', e => {
@@ -25,8 +25,8 @@ self.addEventListener('fetch', e => {
 // Push notifications: someone's out, a challenge started, a challenge ended.
 self.addEventListener('push', e => {
   let data = {};
-  try { data = e.data ? e.data.json() : {}; } catch (err) { data = { title: 'Survive the Season', body: e.data ? e.data.text() : '' }; }
-  e.waitUntil(self.registration.showNotification(data.title || 'Survive the Season', {
+  try { data = e.data ? e.data.json() : {}; } catch (err) { data = { title: 'Holdout Club', body: e.data ? e.data.text() : '' }; }
+  e.waitUntil(self.registration.showNotification(data.title || 'Holdout Club', {
     body: data.body || '',
     icon: '/static/icon-192.png',
     badge: '/static/icon-192.png',

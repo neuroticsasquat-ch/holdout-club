@@ -13,12 +13,12 @@ includes:
 
 vars:
   COMPOSE: docker compose
-  SVC: survive-backend
+  SVC: holdout-club-backend
   EXEC: "{{.COMPOSE}} exec {{.SVC}}"
 
 tasks:
   up:
-    desc: Start the shared infra and the app (detached; does not rebuild). It answers on https://survive.localhost
+    desc: Start the shared infra and the app (detached; does not rebuild). It answers on https://holdoutclub.localhost
     cmds:
       - task: infra:up
       - "{{.COMPOSE}} up -d --wait"

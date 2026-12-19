@@ -128,7 +128,7 @@ CREATE INDEX IF NOT EXISTS email_tokens_user ON email_tokens(user_id, purpose);
 
 
 def db_path() -> Path:
-    return Path(os.environ.get("DATA_DIR", "./data")) / "survive.db"
+    return Path(os.environ.get("DATA_DIR", "./data")) / "holdout-club.db"
 
 
 def init_db() -> None:

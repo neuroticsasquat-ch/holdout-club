@@ -1,4 +1,4 @@
-"""Survive the Season: a group scorekeeper for avoid-the-thing challenges."""
+"""Holdout Club: a group scorekeeper for avoid-the-thing challenges."""
 
 from __future__ import annotations
 
@@ -160,7 +160,7 @@ def client_ip(request: Request) -> str:
 
 # ---------- app ----------
 
-log = logging.getLogger("survive")
+log = logging.getLogger("holdout")
 
 
 async def schedule_loop() -> None:
@@ -186,9 +186,7 @@ async def lifespan(_: FastAPI):
         task.cancel()
 
 
-app = FastAPI(
-    title="Survive the Season", lifespan=lifespan, dependencies=[Depends(auth.require_json)]
-)
+app = FastAPI(title="Holdout Club", lifespan=lifespan, dependencies=[Depends(auth.require_json)])
 User = Depends(auth.current_user)
 app.include_router(challenges.router)
 
@@ -238,8 +236,8 @@ def send_verification(db: sqlite3.Connection, user: sqlite3.Row, next_path: str 
     token = auth.issue_email_token(db, user["id"], "verify", next_path)
     send_or_502(
         user["email"],
-        "Confirm your email for Survive the Season",
-        f"Hi {user['name']},\n\nConfirm your email to finish setting up your Survive the Season "
+        "Confirm your email for Holdout Club",
+        f"Hi {user['name']},\n\nConfirm your email to finish setting up your Holdout Club "
         "account. "
         "The link works for 48 hours.\n\nIf you didn't sign up, you can ignore this email.",
         ("Confirm my email", f"{mail.app_url()}/verify?token={token}"),
@@ -250,7 +248,7 @@ def send_reset(db: sqlite3.Connection, user: sqlite3.Row) -> None:
     token = auth.issue_email_token(db, user["id"], "reset")
     send_or_502(
         user["email"],
-        "Reset your Survive the Season password",
+        "Reset your Holdout Club password",
         f"Hi {user['name']},\n\nSomeone asked to reset the password for this account. "
         "The link works for one hour and can be used once.\n\nIf it wasn't you, you can ignore "
         "this email "

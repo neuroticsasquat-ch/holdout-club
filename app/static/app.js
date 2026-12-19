@@ -400,7 +400,7 @@ function addToGroupDialog() {
 const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
 const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
 const isStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
-let pushOn = false, pushHidden = localStorage.getItem('survive-push-hidden') === '1';
+let pushOn = false, pushHidden = localStorage.getItem('holdout-push-hidden') === '1';
 function b64ToBytes(s) {
   const pad = '='.repeat((4 - s.length % 4) % 4), raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
   return Uint8Array.from(raw, c => c.charCodeAt(0));
@@ -477,7 +477,7 @@ document.addEventListener('click', e => {
   // Anywhere
   if (a === 'account') return accountDialog();
   if (a === 'pushOn') { enablePush().then(() => (S ? render() : home()), err => alert(err.message || 'Couldn’t turn on notifications.')); return; }
-  if (a === 'pushHide') { pushHidden = true; localStorage.setItem('survive-push-hidden', '1'); S ? render() : home(); return; }
+  if (a === 'pushHide') { pushHidden = true; localStorage.setItem('holdout-push-hidden', '1'); S ? render() : home(); return; }
   if (a === 'newChallenge') return challengeDialog(null);
   if (a === 'newGroup') return newGroupDialog();
   if (a === 'addBack') return addBackDialog();

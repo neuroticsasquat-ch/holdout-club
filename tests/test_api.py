@@ -13,7 +13,7 @@ def make_client(tmp_path, monkeypatch):
     monkeypatch.delenv("VAPID_PRIVATE_KEY", raising=False)
     monkeypatch.delenv("VAPID_PUBLIC_KEY", raising=False)
     monkeypatch.setenv("DISABLE_SCHEDULER", "1")
-    monkeypatch.setenv("APP_URL", "https://survive.test")
+    monkeypatch.setenv("APP_URL", "https://holdoutclub.test")
     import app.auth as auth
     import app.challenges as challenges
     import app.mail as mail
@@ -47,7 +47,7 @@ def outbox():
 
 
 def link_token(msg, kind):
-    m = re.search(rf"https://survive\.test/{kind}\?token=([A-Za-z0-9_-]+)", msg["text"])
+    m = re.search(rf"https://holdoutclub\.test/{kind}\?token=([A-Za-z0-9_-]+)", msg["text"])
     assert m, msg["text"]
     return m.group(1)
 
@@ -124,7 +124,7 @@ def test_writes_must_be_json(make_client):
 
 def test_frontend_routes(make_client):
     c = make_client()
-    assert "Survive the Season" in c.get("/").text
+    assert "Holdout Club" in c.get("/").text
     assert c.get("/g/anything").status_code == 200
     assert c.get("/join/anything").status_code == 200
     assert c.get("/verify?token=abc").status_code == 200
