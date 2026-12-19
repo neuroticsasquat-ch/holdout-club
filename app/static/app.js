@@ -123,7 +123,7 @@ function resetView(token) {
   };
 }
 
-/* ---------- home: my challenges and groups ---------- */
+/* ---------- shared bits ---------- */
 function status(c) { const t = today(); if (t < c.start) return 'upcoming'; if (t > c.end) return 'over'; return 'live'; }
 function progress(c) {
   const st = status(c), len = dayDiff(c.start, c.end) + 1;
@@ -134,48 +134,128 @@ function outPill(o, st) {
   if (o) return `<span class="pill out">Out ${fmt(o.date)}</span>`;
   return st === 'over' ? '<span class="pill win">Survived 🏆</span>' : '<span class="pill in">Still in</span>';
 }
+const resultUrl = (cid, year, subject) => `/challenges/${encodeURIComponent(cid)}/${year}/results/${encodeURIComponent(subject)}`;
+let ANCHORS = null;
+async function anchors() { if (!ANCHORS) ANCHORS = (await api('GET', '/dates')).anchors; return ANCHORS; }
+
+/* ---------- home: my challenges and groups ---------- */
 function myChallenges() {
-  const mine = ME.yearly.filter(y => y.enrolled), removed = ME.yearly.filter(y => !y.enrolled);
-  let h = `<div class="card"><h3>Your ${esc(String(ME.yearly[0].year))} challenges</h3><div class="sub">These restart every Black Friday and run through Dec 24.</div>`;
-  if (!mine.length) h += '<div class="empty">You’ve removed all of the yearly challenges.</div>';
-  for (const y of mine) {
-    const { st, label } = progress(y);
+  const playing = ME.challenges.filter(c => c.playing), notPlaying = ME.challenges.filter(c => !c.playing);
+  let h = `<div class="card"><div class="meta"><h3>Your challenges</h3><button class="btn small primary" data-act="newChallenge">+ New</button></div>`;
+  if (!playing.length) h += '<div class="empty">You’re not playing anything right now.</div>';
+  for (const c of playing) {
+    const cur = c.current, { st, label } = progress(cur);
     let btn = '';
-    if (y.out) btn = `<button class="btn small" data-act="myUndo" data-k="${y.key}">Undo</button>`;
-    else if (st === 'live') btn = `<button class="btn small danger" data-act="myOut" data-k="${y.key}">I heard it</button>`;
-    h += `<div class="row"><div class="name"><strong>${esc(y.name)}</strong><div class="note">${esc(y.thing)} · ${label}</div>${y.out && y.out.note ? `<div class="note">${esc(y.out.note)}</div>` : ''}</div>${outPill(y.out, st)}${btn}</div>`;
+    if (cur.out) btn = `<button class="btn small" data-act="myUndo" data-c="${esc(c.id)}">Undo</button>`;
+    else if (st === 'live') btn = `<button class="btn small danger" data-act="myOut" data-c="${esc(c.id)}">I heard it</button>`;
+    h += `<div class="row"><div class="name"><strong>${esc(c.name)}</strong>
+      <div class="note">${c.thing ? esc(c.thing) + ' · ' : ''}${label}${c.recurring ? ' · every year' : ''}</div>
+      ${cur.out && cur.out.note ? `<div class="note">${esc(cur.out.note)}</div>` : ''}
+      <div class="note"><button class="linkbtn" data-act="chMenu" data-c="${esc(c.id)}">Options</button></div></div>${outPill(cur.out, st)}${btn}</div>`;
   }
+  for (const c of notPlaying) h += `<div class="row"><div class="name"><strong>${esc(c.name)}</strong><div class="note">You made this but aren’t playing it.</div></div><button class="btn small" data-act="rejoin" data-c="${esc(c.id)}">Play</button></div>`;
   h += '</div>';
-  // Quiet links: removing lives under its own small link, adding back only shows when something's been removed.
-  h += `<p class="note" style="margin:-4px 2px 12px">${mine.length ? '<button class="linkbtn" data-act="myManage">Remove a challenge</button>' : ''}${mine.length && removed.length ? ' · ' : ''}${removed.length ? `<button class="linkbtn" data-act="myManage">Add back ${removed.length === 1 ? esc(removed[0].name) : removed.length + ' challenges'}</button>` : ''}</p>`;
+  // Quiet link to rejoin built-in challenges someone left.
+  if (ME.builtins_left.length) h += `<p class="note" style="margin:-4px 2px 12px"><button class="linkbtn" data-act="addBack">Add back ${ME.builtins_left.length === 1 ? esc(ME.builtins_left[0].name) : ME.builtins_left.length + ' Christmas challenges'}</button></p>`;
   return h;
 }
 function home() {
-  header('');
-  $('#tabs').innerHTML = '';
-  let h = pushCard() + myChallenges() + '<div class="card"><h3>Your groups</h3>';
-  if (!ME.groups.length) h += '<div class="empty">Play along with family or friends. Start a group below, or open a join link someone sent you.</div>';
+  S = null; header(''); $('#tabs').innerHTML = '';
+  let h = pushCard() + myChallenges() + '<div class="card"><div class="meta"><h3>Your groups</h3><button class="btn small primary" data-act="newGroup">+ New group</button></div>';
+  if (!ME.groups.length) h += '<div class="empty">Play along with family or friends. Start a group, or open a join link someone sent you.</div>';
   for (const g of ME.groups) h += `<div class="row"><div class="name"><strong>${esc(g.name)}</strong><div class="note">${g.role === 'owner' ? 'Owner' : 'Member'}</div></div><a class="btn small" href="/g/${encodeURIComponent(g.id)}">Open</a></div>`;
-  h += `</div><div class="card"><h3>Start a group</h3><div class="sub">Your yearly challenges come along automatically. You’ll get a join link to send to your people.</div>
-    <form id="newGroup"><label>Group name</label><input name="name" required maxlength="80" placeholder="The Boone family">
-    <div class="actions" style="justify-content:flex-start"><button class="btn primary">Create group</button></div></form></div>`;
-  $('#view').innerHTML = h;
-  $('#newGroup').onsubmit = async e => {
-    e.preventDefault();
-    try { const s = await api('POST', '/groups', { name: new FormData(e.target).get('name').trim() }); go('/g/' + s.id); }
-    catch (err) { alert(err.message); }
-  };
+  $('#view').innerHTML = h + '</div>';
 }
 async function reloadMe() { ME = await api('GET', '/me'); if (!S) home(); }
-function manageYearly() {
-  ask(`<h3 style="margin-top:0">Yearly challenges</h3><div class="sub">Untick any you don’t want to play. You can add them back here any time.</div>
-    ${ME.yearly.map(y => `<label style="display:flex;gap:10px;align-items:center;color:var(--ink);margin:12px 0"><input type="checkbox" name="${y.key}" ${y.enrolled ? 'checked' : ''} style="width:auto"> ${esc(y.name)}</label>`).join('')}`,
+
+function newGroupDialog() {
+  const mine = ME.challenges.filter(c => c.playing);
+  ask(`<h3 style="margin-top:0">Start a group</h3><label>Group name</label><input name="name" required maxlength="80" placeholder="The Boone family">
+    <label>Challenges on the group’s board</label><div class="note">Members can join any of them. You can add more later.</div>
+    ${mine.map(c => `<label style="display:flex;gap:10px;align-items:center;color:var(--ink);margin:10px 0"><input type="checkbox" name="c" value="${esc(c.id)}" checked style="width:auto"> ${esc(c.name)}</label>`).join('') || '<div class="empty">You can add challenges after the group is made.</div>'}`,
     async fd => {
-      try {
-        for (const y of ME.yearly) { const want = !!fd.get(y.key); if (want !== y.enrolled) await api('PUT', '/yearly/' + y.key, { enrolled: want }); }
-        await reloadMe(); if (S) load(await api('GET', `/groups/${S.id}`));
-      } catch (e) { alert(e.message); }
-    });
+      try { const s = await api('POST', '/groups', { name: fd.get('name').trim(), challenge_ids: fd.getAll('c') }); go('/g/' + s.id); }
+      catch (e) { alert(e.message); }
+    }, 'Create group');
+}
+function addBackDialog() {
+  ask(`<h3 style="margin-top:0">Add back</h3><div class="sub">These restart every year from Black Friday through Dec 24.</div>
+    ${ME.builtins_left.map(c => `<label style="display:flex;gap:10px;align-items:center;color:var(--ink);margin:12px 0"><input type="checkbox" name="c" value="${esc(c.id)}" checked style="width:auto"> ${esc(c.name)}</label>`).join('')}`,
+    async fd => { try { for (const id of fd.getAll('c')) await api('PUT', `/challenges/${id}/play`, { playing: true }); await reloadMe(); } catch (e) { alert(e.message); } },
+    'Add back');
+}
+function challengeMenu(c) {
+  ask(`<h3 style="margin-top:0">${esc(c.name)}</h3><div class="sub">${esc(c.rule)}</div>
+    <div class="actions" style="justify-content:flex-start;flex-wrap:wrap">
+      ${c.mine ? '<button type="button" class="btn" id="mEdit">Edit</button>' : ''}
+      <button type="button" class="btn danger" id="mLeave">Stop playing</button>
+      ${c.mine ? '<button type="button" class="btn danger" id="mDelete">Delete for everyone</button>' : ''}
+    </div><div class="note">Stopping takes you off every board that has this challenge. Your past results stay.</div>`, () => {}, 'Done');
+  if ($('#mEdit')) $('#mEdit').onclick = () => { dlg.close(); challengeDialog(c); };
+  $('#mLeave').onclick = async () => { if (!confirm(`Stop playing ${c.name}?`)) return; dlg.close(); await api('PUT', `/challenges/${c.id}/play`, { playing: false }).catch(e => alert(e.message)); afterChange(); };
+  if ($('#mDelete')) $('#mDelete').onclick = async () => { if (!confirm(`Delete ${c.name} and every result in it, for everyone? This can’t be undone.`)) return; dlg.close(); await api('DELETE', `/challenges/${c.id}`).catch(e => alert(e.message)); afterChange(); };
+}
+async function afterChange() { await reloadMe(); if (S) load(await api('GET', `/groups/${S.id}`)); }
+
+/* ---------- challenge form, with floating dates ---------- */
+function ruleFields(prefix, rule, list) {
+  const isDate = !rule || rule.anchor.startsWith('date:');
+  const md = isDate && rule ? rule.anchor.slice(5) : '12-24';
+  const off = rule ? rule.offset : 0;
+  return `<div class="grid2">
+    <div><select name="${prefix}_anchor"><option value="date" ${isDate ? 'selected' : ''}>A date…</option>
+      ${list.map(a => `<option value="${a.key}" ${rule && rule.anchor === a.key ? 'selected' : ''}>${esc(a.label)}</option>`).join('')}</select></div>
+    <div><input type="text" name="${prefix}_md" value="${esc(md)}" placeholder="MM-DD" pattern="\\d{2}-\\d{2}" ${isDate ? '' : 'hidden'}></div></div>
+    <div style="display:flex;gap:8px;align-items:center;margin-top:6px"><input type="number" name="${prefix}_offset" value="${off}" min="-180" max="180" style="width:90px"><span class="note">days after (use a minus sign for days before)</span></div>`;
+}
+function readRule(fd, prefix) {
+  const a = fd.get(prefix + '_anchor');
+  return { anchor: a === 'date' ? 'date:' + fd.get(prefix + '_md') : a, offset: Number(fd.get(prefix + '_offset') || 0) };
+}
+async function challengeDialog(c, groupId) {
+  let list;
+  try { list = await anchors(); } catch (e) { alert(e.message); return; }
+  const recurring = c ? c.recurring : true;
+  const startRule = c && c.recurring ? { anchor: c.start_anchor, offset: c.start_offset } : { anchor: 'black_friday', offset: 0 };
+  const endRule = c && c.recurring ? { anchor: c.end_anchor, offset: c.end_offset } : { anchor: 'date:12-24', offset: 0 };
+  const y = new Date().getFullYear();
+  ask(`<h3 style="margin-top:0">${c ? 'Edit challenge' : 'New challenge'}</h3>
+    <label>Name</label><input name="name" required maxlength="100" value="${esc(c ? c.name : '')}" placeholder="e.g. Whamageddon">
+    <label>What you're avoiding</label><input name="thing" maxlength="200" value="${esc(c ? c.thing : '')}" placeholder="A song, a word, a food, anything">
+    <label>How often</label>
+    <div style="display:flex;gap:16px"><label style="display:flex;gap:6px;align-items:center;color:var(--ink);margin:0"><input type="radio" name="recurring" value="1" ${recurring ? 'checked' : ''} style="width:auto"> Every year</label>
+    <label style="display:flex;gap:6px;align-items:center;color:var(--ink);margin:0"><input type="radio" name="recurring" value="0" ${recurring ? '' : 'checked'} style="width:auto"> One time</label></div>
+    <div id="yearlyFields" ${recurring ? '' : 'hidden'}>
+      <label>Starts (12:01am)</label>${ruleFields('s', startRule, list)}
+      <label>Ends (11:59pm)</label>${ruleFields('e', endRule, list)}
+      <div class="note" id="preview" style="margin-top:8px"></div>
+    </div>
+    <div id="onceFields" class="grid2" ${recurring ? 'hidden' : ''}>
+      <div><label>Starts</label><input type="date" name="start_date" value="${esc(c && c.start_date || y + '-12-01')}"></div>
+      <div><label>Ends</label><input type="date" name="end_date" value="${esc(c && c.end_date || y + '-12-24')}"></div>
+    </div>
+    <p class="note" id="chErr" style="color:var(--out)"></p>`,
+    async fd => {
+      const rec = fd.get('recurring') === '1';
+      const body = { name: fd.get('name').trim(), thing: fd.get('thing').trim(), recurring: rec };
+      if (rec) { body.start = readRule(fd, 's'); body.end = readRule(fd, 'e'); }
+      else { body.start_date = fd.get('start_date'); body.end_date = fd.get('end_date'); }
+      if (groupId) body.group_id = groupId;
+      try { await api(c ? 'PUT' : 'POST', c ? `/challenges/${c.id}` : '/challenges', body); await afterChange(); }
+      catch (e) { alert(e.message); }
+    }, c ? 'Save' : 'Create');
+  const f = form;
+  const sync = async () => {
+    const fd = new FormData(f), rec = fd.get('recurring') === '1';
+    $('#yearlyFields').hidden = !rec; $('#onceFields').hidden = rec;
+    for (const p of ['s', 'e']) f.querySelector(`[name=${p}_md]`).hidden = fd.get(p + '_anchor') !== 'date';
+    if (!rec) return;
+    try {
+      const r = await api('POST', '/dates/preview', { start: readRule(fd, 's'), end: readRule(fd, 'e') });
+      $('#preview').innerHTML = 'Coming dates: ' + r.seasons.map(x => `${x.year}: ${fmt(x.start)} to ${fmt(x.end)}`).join(' · ');
+    } catch (e) { $('#preview').textContent = 'Check the dates. ' + (e.message || ''); }
+  };
+  f.oninput = sync; f.onchange = sync; sync();
 }
 
 /* ---------- join ---------- */
@@ -192,23 +272,16 @@ async function joinView(code) {
 }
 
 /* ---------- group ---------- */
-// Every challenge in a group, custom or yearly, as one shape: players keyed by "subject"
-// ("u:<user id>" for accounts, "p:<player id>" for players without one), so the same person
-// lines up across both kinds on the leaderboard.
 function load(state) {
   S = state;
-  const outs = {};
-  for (const o of S.outs) (outs[o.challenge_id] = outs[o.challenge_id] || {})[o.person_id] = o;
-  const custom = S.challenges.map(c => ({
-    kind: 'c', id: 'c-' + c.id, cid: c.id, name: c.name, thing: c.thing, start: c.start, end: c.end, season: c.season,
-    players: S.people.map(p => ({ subject: p.user_id ? 'u:' + p.user_id : 'p:' + p.id, pid: p.id, name: p.name, mine: p.user_id === S.me, out: (outs[c.id] || {})[p.id] || null })),
-  }));
-  const yearly = S.yearly.map(y => ({ ...y, kind: 'y', id: `y-${y.key}-${y.year}` }));
-  S.instances = [...yearly, ...custom];
+  S.byId = Object.fromEntries(S.challenges.map(c => [c.id, c]));
   render();
 }
 async function act(method, url, body) {
   try { load(await api(method, `/groups/${S.id}` + url, body)); } catch (e) { alert(e.message); }
+}
+async function call(method, url, body) {
+  try { await api(method, url, body); load(await api('GET', `/groups/${S.id}`)); } catch (e) { alert(e.message); }
 }
 async function refresh() {
   try { const { version } = await api('GET', `/groups/${S.id}/version`); if (version !== S.version) load(await api('GET', `/groups/${S.id}`)); setNote(''); }
@@ -231,24 +304,31 @@ function render() {
 }
 
 function season(s) {
-  const list = S.instances.filter(c => c.season === s).sort((a, b) => a.start.localeCompare(b.start) || (a.kind === b.kind ? 0 : a.kind === 'y' ? -1 : 1) || a.name.localeCompare(b.name));
+  const list = S.instances.filter(c => c.season === s).sort((a, b) => a.start.localeCompare(b.start) || a.name.localeCompare(b.name));
   let h = pushCard();
-  if (!list.length) h += '<div class="card empty">No challenges this season yet.</div>';
+  if (!S.challenges.length) h += '<div class="card empty">This group isn’t showing any challenges yet. Add one in the Group tab.</div>';
+  else if (!list.length) h += '<div class="card empty">Nothing this season.</div>';
   for (const c of list) {
-    const { st, len, done, label } = progress(c);
-    h += `<div class="card"><div class="meta"><div><h3>${esc(c.name)}</h3><div class="sub">${c.thing ? esc(c.thing) + ' · ' : ''}${fmt(c.start)} to ${fmt(c.end)}${c.kind === 'y' ? ' · every year' : ''}</div></div>
+    const ch = S.byId[c.challenge_id], { st, len, done, label } = progress(c);
+    h += `<div class="card"><div class="meta"><div><h3>${esc(c.name)}</h3><div class="sub">${c.thing ? esc(c.thing) + ' · ' : ''}${fmt(c.start)} to ${fmt(c.end)}${c.recurring ? ' · every year' : ''}</div></div>
       <div class="sub" style="text-align:right">${label}<br>${c.players.length ? survivors(c).length + ' still in' : ''}</div></div>
       <div class="bar"><i style="width:${len ? done / len * 100 : 0}%"></i></div>`;
     const ppl = [...c.players].sort((a, b) => { if (!a.out && b.out) return -1; if (a.out && !b.out) return 1; if (a.out && b.out) return b.out.date.localeCompare(a.out.date); return a.name.localeCompare(b.name); });
+    if (!ppl.length) h += '<div class="empty">Nobody here is playing this one.</div>';
     for (const p of ppl) {
       let btn = '';
-      if (p.out) btn = `<button class="btn small" data-act="undo" data-i="${c.id}" data-s="${esc(p.subject)}">Undo</button>`;
-      else if (st !== 'upcoming') btn = `<button class="btn small danger" data-act="out" data-i="${c.id}" data-s="${esc(p.subject)}">${p.mine ? 'I heard it' : 'Got them'}</button>`;
+      if (p.out) btn = `<button class="btn small" data-act="undo" data-c="${esc(c.challenge_id)}" data-y="${c.year}" data-s="${esc(p.subject)}">Undo</button>`;
+      else if (st !== 'upcoming') btn = `<button class="btn small danger" data-act="out" data-c="${esc(c.challenge_id)}" data-y="${c.year}" data-s="${esc(p.subject)}">${p.mine ? 'I heard it' : 'Got them'}</button>`;
       h += `<div class="row"><div class="name"><strong>${esc(p.name)}</strong>${p.mine ? ' <span class="note">(you)</span>' : ''}${p.out && p.out.note ? `<div class="note">${esc(p.out.note)}</div>` : ''}</div>${outPill(p.out, st)}${btn}</div>`;
+    }
+    // Your place on this board: join if you don't play it; quiet links to hide or show yourself here.
+    if (st !== 'over' && ch) {
+      if (!ch.playing) h += `<div class="actions" style="justify-content:flex-start"><button class="btn small primary" data-act="join" data-c="${esc(ch.id)}">Join this challenge</button></div>`;
+      else if (ch.hidden) h += `<p class="note">You’re playing this but hidden on this board. <button class="linkbtn" data-act="unhide" data-c="${esc(ch.id)}">Show me here</button></p>`;
+      else h += `<p class="note" style="text-align:right;margin-bottom:0"><button class="linkbtn" data-act="hide" data-c="${esc(ch.id)}">Don’t show me here</button></p>`;
     }
     h += '</div>';
   }
-  h += `<button class="btn" data-act="newChallenge" data-season="${esc(s)}">+ Add a challenge to ${esc(s)}</button>`;
   return h;
 }
 
@@ -271,9 +351,10 @@ function allTime() {
     h += '</tbody></table>';
   }
   h += '</div>';
-  for (const n of [...new Set(S.instances.map(c => c.name))]) {
-    h += `<div class="card"><h3>${esc(n)}</h3>`;
-    for (const c of S.instances.filter(c => c.name === n).sort((a, b) => b.season.localeCompare(a.season))) {
+  for (const ch of S.challenges) {
+    const insts = S.instances.filter(c => c.challenge_id === ch.id).sort((a, b) => b.year - a.year);
+    h += `<div class="card"><h3>${esc(ch.name)}</h3>`;
+    for (const c of insts) {
       const st = status(c), sv = survivors(c).map(p => p.name);
       h += `<div class="row"><div class="name">${esc(c.season)}</div><div class="sub" style="text-align:right">${st === 'over' ? (sv.length ? 'Survived: ' + esc(sv.join(', ')) : 'Nobody made it') : st === 'live' ? 'In progress' : 'Not started'}</div></div>`;
     }
@@ -287,25 +368,32 @@ function setup() {
   let h = `<div class="card"><h3>Invite people</h3><div class="sub">Send this link. Anyone who opens it can make an account and join.</div>
     <div style="display:flex;gap:8px;margin-top:10px"><input readonly id="shareLink" value="${esc(link)}"><button class="btn" data-act="copyLink">Copy</button></div>
     ${isOwner() ? '<div class="actions" style="justify-content:flex-start"><button class="btn small" data-act="resetInvite">Make a new link</button></div>' : ''}</div>`;
-  h += '<div class="card"><h3>Members</h3><div class="sub">People with accounts in this group.</div>';
+  h += `<div class="card"><div class="meta"><div><h3>Challenges on this board</h3><div class="sub">Results belong to each player, so they match on every board.</div></div><button class="btn small primary" data-act="addToGroup">+ Add</button></div>`;
+  if (!S.challenges.length) h += '<div class="empty">None yet.</div>';
+  for (const c of S.challenges) h += `<div class="row"><div class="name"><strong>${esc(c.name)}</strong><div class="note">${esc(c.rule)}${c.playing ? '' : ' · you’re not playing'}</div></div>
+    ${c.mine ? `<button class="btn small" data-act="editCh" data-c="${esc(c.id)}">Edit</button>` : ''}${isOwner() ? `<button class="btn small danger" data-act="removeCh" data-c="${esc(c.id)}">Remove</button>` : ''}</div>`;
+  h += '</div><div class="card"><h3>Members</h3><div class="sub">People with accounts in this group.</div>';
   for (const m of S.members) {
     const self = m.id === S.me;
     let btns = '';
     if (isOwner() && !self) btns = `<button class="btn small" data-act="role" data-u="${m.id}" data-r="${m.role === 'owner' ? 'member' : 'owner'}">${m.role === 'owner' ? 'Make member' : 'Make owner'}</button><button class="btn small danger" data-act="removeMember" data-u="${m.id}">Remove</button>`;
     h += `<div class="row"><div class="name"><strong>${esc(m.name)}</strong>${self ? ' <span class="note">(you)</span>' : ''}<div class="note">${m.role === 'owner' ? 'Owner' : 'Member'}</div></div>${btns}</div>`;
   }
-  h += '</div>';
-  h += `<div class="card"><div class="meta"><div><h3>Players</h3><div class="sub">Add people without accounts, like kids.</div></div><button class="btn small primary" data-act="addPerson">+ Add player</button></div>`;
-  for (const p of S.people) h += `<div class="row"><div class="name">${esc(p.name)}${p.user_id ? '' : ' <span class="note">(no account)</span>'}</div><button class="btn small" data-act="renamePerson" data-p="${p.id}">Rename</button>${isOwner() ? `<button class="btn small danger" data-act="delPerson" data-p="${p.id}">Remove</button>` : ''}</div>`;
-  h += `</div><div class="card"><div class="meta"><h3>Challenges</h3><button class="btn small primary" data-act="newChallenge">+ New</button></div>`;
-  for (const c of [...S.challenges].sort((a, b) => b.season.localeCompare(a.season) || a.name.localeCompare(b.name)))
-    h += `<div class="row"><div class="name"><strong>${esc(c.name)}</strong><div class="note">${esc(c.season)} · ${fmt(c.start)} to ${fmt(c.end)}</div></div><button class="btn small" data-act="editChallenge" data-c="${c.id}">Edit</button></div>`;
-  if (S.challenges.length) h += `<div style="margin-top:10px"><button class="btn" data-act="newSeason">Copy the latest season to a new season</button></div>`;
-  h += '</div>';
-  h += `<div class="card"><h3>Group settings</h3>
+  h += `</div><div class="card"><div class="meta"><div><h3>Players without accounts</h3><div class="sub">Like kids. They play every challenge on this board.</div></div><button class="btn small primary" data-act="addKid">+ Add</button></div>`;
+  if (!S.kids.length) h += '<div class="empty">None.</div>';
+  for (const k of S.kids) h += `<div class="row"><div class="name">${esc(k.name)}</div><button class="btn small" data-act="renameKid" data-k="${k.id}">Rename</button>${isOwner() ? `<button class="btn small danger" data-act="delKid" data-k="${k.id}">Remove</button>` : ''}</div>`;
+  h += `</div><div class="card"><h3>Group settings</h3>
     ${isOwner() ? `<label for="gname">Group name</label><input id="gname" maxlength="80" value="${esc(S.name)}">` : ''}
     <div class="actions" style="justify-content:flex-start"><button class="btn danger" data-act="leave">Leave group</button>${isOwner() ? '<button class="btn danger" data-act="deleteGroup">Delete group</button>' : ''}</div></div>`;
   return h;
+}
+function addToGroupDialog() {
+  ask(`<h3 style="margin-top:0">Add a challenge</h3>
+    ${S.addable.length ? `<div class="sub">Your challenges that aren’t on this board yet:</div>${S.addable.map(c => `<label style="display:flex;gap:10px;align-items:center;color:var(--ink);margin:10px 0"><input type="checkbox" name="c" value="${esc(c.id)}" style="width:auto"> ${esc(c.name)}</label>`).join('')}` : '<div class="sub">All your challenges are already on this board.</div>'}
+    <div class="actions" style="justify-content:flex-start"><button type="button" class="btn" id="makeNew">Make a new challenge</button></div>`,
+    async fd => { for (const id of fd.getAll('c')) await api('POST', `/groups/${S.id}/challenges`, { challenge_id: id }).catch(e => alert(e.message)); load(await api('GET', `/groups/${S.id}`)); },
+    'Add');
+  $('#makeNew').onclick = () => { dlg.close(); challengeDialog(null, S.id); };
 }
 
 /* ---------- notifications ---------- */
@@ -348,6 +436,7 @@ function pushCard() {
 /* ---------- dialogs ---------- */
 const dlg = $('#dlg'), form = $('#dlgForm');
 function ask(html, onOk, okLabel = 'Save') {
+  form.oninput = form.onchange = null;
   form.innerHTML = html + `<div class="actions"><button class="btn" value="cancel" formnovalidate>Cancel</button><button class="btn primary" value="ok">${okLabel}</button></div>`;
   dlg.onclose = () => { if (dlg.returnValue === 'ok') onOk(new FormData(form)); };
   dlg.returnValue = ''; dlg.showModal();
@@ -359,24 +448,6 @@ function outDialog(name, c, onOk) {
     <label>Where (optional)</label><input name="note" maxlength="200" placeholder="Grocery store, car radio…">`,
     fd => onOk({ date: fd.get('date'), note: fd.get('note').trim() }), 'Mark out');
 }
-// The day after the fourth Thursday in November, as YYYY-MM-DD.
-function blackFriday(y) {
-  const nov1 = new Date(y, 10, 1).getDay(); // 0 = Sunday
-  return y + '-11-' + String(1 + (4 - nov1 + 7) % 7 + 22).padStart(2, '0');
-}
-function challengeForm(c, season) {
-  const y = season || String(new Date().getFullYear());
-  const yn = /^\d{4}$/.test(y) ? Number(y) : new Date().getFullYear();
-  c = c || { name: '', thing: '', start: blackFriday(yn), end: yn + '-12-24', season: y };
-  return `<h3 style="margin-top:0">${c.id ? 'Edit challenge' : 'New challenge'}</h3>
-  <label>Name</label><input name="name" required maxlength="100" value="${esc(c.name)}" placeholder="e.g. Whamageddon">
-  <label>What you're avoiding</label><input name="thing" maxlength="200" value="${esc(c.thing)}" placeholder="A song, a word, a food, anything">
-  <div class="grid2"><div><label>Starts</label><input type="date" name="start" required value="${esc(c.start)}"></div><div><label>Ends</label><input type="date" name="end" required value="${esc(c.end)}"></div></div>
-  <label>Season</label><input name="season" required maxlength="40" value="${esc(c.season)}" placeholder="2026">
-  ${c.id && isOwner() ? `<label style="display:flex;gap:8px;align-items:center;color:var(--out)"><input type="checkbox" name="del" style="width:auto"> Delete this challenge</label>` : ''}`;
-}
-const chFrom = fd => ({ name: fd.get('name').trim(), thing: fd.get('thing').trim(), start: fd.get('start'), end: fd.get('end'), season: fd.get('season').trim() });
-
 function accountDialog() {
   ask(`<h3 style="margin-top:0">Your account</h3><div class="sub">${esc(ME.email)}</div>
     <label>Name</label><input name="name" required maxlength="60" value="${esc(ME.name)}">
@@ -402,47 +473,46 @@ document.addEventListener('click', e => {
   const t = e.target.closest('[data-tab]');
   if (t) { tab = t.dataset.tab; render(); return; }
   const b = e.target.closest('[data-act]'); if (!b) return;
-  const a = b.dataset.act;
+  const a = b.dataset.act, d = b.dataset;
+  // Anywhere
   if (a === 'account') return accountDialog();
-  if (a === 'myManage') return manageYearly();
+  if (a === 'pushOn') { enablePush().then(() => (S ? render() : home()), err => alert(err.message || 'Couldn’t turn on notifications.')); return; }
+  if (a === 'pushHide') { pushHidden = true; localStorage.setItem('survive-push-hidden', '1'); S ? render() : home(); return; }
+  if (a === 'newChallenge') return challengeDialog(null);
+  if (a === 'newGroup') return newGroupDialog();
+  if (a === 'addBack') return addBackDialog();
+  if (a === 'chMenu') return challengeMenu(ME.challenges.find(c => c.id === d.c));
+  if (a === 'rejoin') { api('PUT', `/challenges/${d.c}/play`, { playing: true }).then(reloadMe, err => alert(err.message)); return; }
   if (a === 'myOut' || a === 'myUndo') {
-    const y = ME.yearly.find(x => x.key === b.dataset.k), url = `/yearly/${y.key}/${y.year}/outs/${encodeURIComponent(y.subject)}`;
+    const c = ME.challenges.find(x => x.id === d.c), url = resultUrl(c.id, c.current.year, ME.subject);
     if (a === 'myUndo') { api('DELETE', url).then(reloadMe, err => alert(err.message)); return; }
-    return outDialog('You', y, body => api('PUT', url, body).then(reloadMe, err => alert(err.message)));
+    return outDialog('You', c.current, body => api('PUT', url, body).then(reloadMe, err => alert(err.message)));
   }
-  if (a === 'pushOn') { enablePush().then(() => S && render(), err => alert(err.message || 'Couldn’t turn on notifications.')); return; }
-  if (a === 'pushHide') { pushHidden = true; localStorage.setItem('survive-push-hidden', '1'); if (S) render(); return; }
   if (!S) return;
-  const c = S.challenges.find(x => x.id === b.dataset.c), p = S.people.find(x => x.id === b.dataset.p), m = S.members.find(x => x.id === b.dataset.u);
+  // In a group
+  const m = S.members.find(x => x.id === d.u), k = S.kids.find(x => x.id === d.k), ch = S.byId[d.c];
   if (a === 'out' || a === 'undo') {
-    const inst = S.instances.find(x => x.id === b.dataset.i), pl = inst && inst.players.find(x => x.subject === b.dataset.s);
+    const inst = S.instances.find(x => x.challenge_id === d.c && String(x.year) === d.y), pl = inst && inst.players.find(x => x.subject === d.s);
     if (!pl) return;
-    const url = inst.kind === 'y' ? `/yearly/${inst.key}/${inst.year}/outs/${encodeURIComponent(pl.subject)}` : `/groups/${S.id}/challenges/${inst.cid}/outs/${pl.pid}`;
-    const send = async (method, body) => { try { await api(method, url, body); load(await api('GET', `/groups/${S.id}`)); } catch (err) { alert(err.message); } };
-    if (a === 'undo') return send('DELETE');
-    return outDialog(pl.name, inst, body => send('PUT', body));
+    const url = resultUrl(d.c, inst.year, pl.subject);
+    if (a === 'undo') return call('DELETE', url);
+    return outDialog(pl.mine ? 'You' : pl.name, inst, body => call('PUT', url, body));
   }
-  if (a === 'addPerson') ask('<h3 style="margin-top:0">Add player</h3><div class="sub">For someone without an account. People who join with the link are added for you.</div><label>Name</label><input name="name" required maxlength="60">', fd => act('POST', '/people', { name: fd.get('name').trim() }), 'Add');
-  if (a === 'renamePerson') ask(`<h3 style="margin-top:0">Rename</h3><label>Name</label><input name="name" required maxlength="60" value="${esc(p.name)}">`, fd => act('PATCH', `/people/${p.id}`, { name: fd.get('name').trim() }));
-  if (a === 'delPerson' && confirm(`Remove ${p.name} and all their scores?`)) act('DELETE', `/people/${p.id}`);
-  if (a === 'newChallenge') ask(challengeForm(null, b.dataset.season), fd => act('POST', '/challenges', chFrom(fd)), 'Add');
-  if (a === 'editChallenge') ask(challengeForm(c), fd => {
-    if (fd.get('del')) { if (confirm(`Delete ${c.name} and its scores?`)) act('DELETE', `/challenges/${c.id}`); return; }
-    act('PUT', `/challenges/${c.id}`, chFrom(fd));
-  });
-  if (a === 'newSeason') {
-    const src = seasons()[0], ny = /^\d+$/.test(src) ? String(Number(src) + 1) : '';
-    ask(`<h3 style="margin-top:0">New season</h3><div class="sub">Copies the ${esc(src)} challenges with the dates moved forward a year.</div><label>Season name</label><input name="season" required maxlength="40" value="${esc(ny)}">`,
-      fd => { tab = fd.get('season').trim(); act('POST', `/seasons/${encodeURIComponent(src)}/copy`, { name: tab }); }, 'Create');
-  }
+  if (a === 'join') return call('PUT', `/challenges/${d.c}/play`, { playing: true }).then(reloadMe);
+  if (a === 'hide') return call('PUT', `/groups/${S.id}/challenges/${d.c}/hidden`, { hidden: true });
+  if (a === 'unhide') return call('PUT', `/groups/${S.id}/challenges/${d.c}/hidden`, { hidden: false });
+  if (a === 'addToGroup') return addToGroupDialog();
+  if (a === 'editCh') return challengeDialog(ch);
+  if (a === 'removeCh' && confirm(`Take ${ch.name} off this board? Everyone’s results stay with them.`)) return call('DELETE', `/groups/${S.id}/challenges/${d.c}`);
+  if (a === 'addKid') ask('<h3 style="margin-top:0">Add a player without an account</h3><label>Name</label><input name="name" required maxlength="60">', fd => act('POST', '/kids', { name: fd.get('name').trim() }), 'Add');
+  if (a === 'renameKid') ask(`<h3 style="margin-top:0">Rename</h3><label>Name</label><input name="name" required maxlength="60" value="${esc(k.name)}">`, fd => act('PATCH', `/kids/${k.id}`, { name: fd.get('name').trim() }));
+  if (a === 'delKid' && confirm(`Remove ${k.name} and all their results?`)) act('DELETE', `/kids/${k.id}`);
   if (a === 'copyLink') { const i = $('#shareLink'); i.select(); (navigator.clipboard ? navigator.clipboard.writeText(i.value) : Promise.reject()).then(() => { b.textContent = 'Copied'; }, () => document.execCommand('copy')); }
   if (a === 'resetInvite' && confirm('Make a new join link? The old one will stop working.')) act('POST', '/invite', {});
-  if (a === 'role') act('PATCH', `/members/${m.id}`, { role: b.dataset.r });
-  if (a === 'removeMember' && confirm(`Remove ${m.name} from the group? Their scores stay.`)) act('DELETE', `/members/${m.id}`);
-  if (a === 'leave' && confirm('Leave this group? Your scores stay with the group.'))
-    api('DELETE', `/groups/${S.id}/members/${S.me}`).then(() => go('/'), e => alert(e.message));
-  if (a === 'deleteGroup' && confirm(`Delete ${S.name} and every score in it for everyone? This can’t be undone.`))
-    api('DELETE', `/groups/${S.id}`).then(() => go('/'), e => alert(e.message));
+  if (a === 'role') act('PATCH', `/members/${m.id}`, { role: d.r });
+  if (a === 'removeMember' && confirm(`Remove ${m.name} from the group? Their results stay with them.`)) act('DELETE', `/members/${m.id}`);
+  if (a === 'leave' && confirm('Leave this group? Your results stay with you.')) api('DELETE', `/groups/${S.id}/members/${S.me}`).then(() => go('/'), err => alert(err.message));
+  if (a === 'deleteGroup' && confirm(`Delete ${S.name} for everyone? Everyone keeps their own results.`)) api('DELETE', `/groups/${S.id}`).then(() => go('/'), err => alert(err.message));
 });
 document.addEventListener('change', e => { if (e.target.id === 'gname') { const g = e.target.value.trim(); if (g && g !== S.name) act('PATCH', '', { name: g }); } });
 

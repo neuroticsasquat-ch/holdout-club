@@ -10,36 +10,19 @@ import secrets
 import sqlite3
 import time
 from contextlib import asynccontextmanager
-from datetime import date
 from pathlib import Path
 
-from fastapi import BackgroundTasks, Depends, FastAPI, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field
 
-from . import auth, mail, push, yearly
-from .yearly import black_friday
+from . import auth, challenges, mail, push
 from .db import connect, init_db
 
 STATIC_DIR = Path(__file__).parent / "static"
 
-
-
-def notified_flags(start: str, end: str) -> tuple[int, int]:
-    """Challenges whose start or end is already past when saved don't get announced late."""
-    today = push.datetime.now(push.app_tz()).date().isoformat()
-    return int(start < today), int(end < today)
-
-
-def insert_challenge(db: sqlite3.Connection, gid: str, name: str, thing: str, start: str, end: str, season: str) -> None:
-    sn, en = notified_flags(start, end)
-    db.execute(
-        'INSERT INTO challenges (id, group_id, name, thing, start, "end", season, start_notified, end_notified) '
-        "VALUES (?,?,?,?,?,?,?,?,?)",
-        (new_id(), gid, name, thing, start, end, season, sn, en),
-    )
 
 
 def new_id() -> str:
@@ -51,11 +34,6 @@ def new_invite() -> str:
 
 
 # ---------- models ----------
-
-def _iso(v: str) -> str:
-    date.fromisoformat(v)
-    return v
-
 
 EMAIL_RE = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
 
@@ -97,40 +75,19 @@ class PasswordIn(BaseModel):
 
 class GroupIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
+    challenge_ids: list[str] = Field(default_factory=list, max_length=50)
 
 
 class NameIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
 
 
-class PersonIn(BaseModel):
+class KidIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
 
 
 class RoleIn(BaseModel):
     role: str = Field(pattern="^(owner|member)$")
-
-
-class ChallengeIn(BaseModel):
-    name: str = Field(min_length=1, max_length=100)
-    thing: str = Field(default="", max_length=200)
-    start: str
-    end: str
-    season: str = Field(min_length=1, max_length=40)
-
-    _dates = field_validator("start", "end")(_iso)
-
-    def check(self) -> "ChallengeIn":
-        if self.end < self.start:
-            raise HTTPException(422, "The end date is before the start date.")
-        return self
-
-
-class OutIn(BaseModel):
-    date: str
-    note: str = Field(default="", max_length=200)
-
-    _date = field_validator("date")(_iso)
 
 
 # ---------- group helpers ----------
@@ -173,17 +130,6 @@ def state(db: sqlite3.Connection, gid: str, uid: str) -> dict:
         "WHERE m.group_id = ? ORDER BY m.joined_at",
         (gid,),
     ).fetchall()
-    people = db.execute(
-        "SELECT id, name, user_id FROM people WHERE group_id = ? ORDER BY created_at", (gid,)
-    ).fetchall()
-    challenges = db.execute(
-        'SELECT id, name, thing, start, "end", season FROM challenges WHERE group_id = ?', (gid,)
-    ).fetchall()
-    outs = db.execute(
-        "SELECT o.challenge_id, o.person_id, o.date, o.note FROM outs o "
-        "JOIN challenges c ON c.id = o.challenge_id WHERE c.group_id = ?",
-        (gid,),
-    ).fetchall()
     return {
         "id": g["id"],
         "name": g["name"],
@@ -192,10 +138,7 @@ def state(db: sqlite3.Connection, gid: str, uid: str) -> dict:
         "invite_code": g["invite_code"],
         "me": uid,
         "members": [dict(m) for m in members],
-        "people": [dict(p) for p in people],
-        "challenges": [dict(c) for c in challenges],
-        "outs": [dict(o) for o in outs],
-        "yearly": yearly.group_yearly(db, gid, uid),
+        **challenges.group_board(db, gid, uid, g["created_at"]),
     }
 
 
@@ -204,12 +147,6 @@ def add_member(db: sqlite3.Connection, gid: str, user: sqlite3.Row, role: str) -
         "INSERT INTO memberships (group_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)",
         (gid, user["id"], role, time.time()),
     )
-    # Every account in a group is also a player, unless already linked.
-    if not db.execute("SELECT 1 FROM people WHERE group_id = ? AND user_id = ?", (gid, user["id"])).fetchone():
-        db.execute(
-            "INSERT INTO people (id, group_id, user_id, name, created_at) VALUES (?, ?, ?, ?, ?)",
-            (new_id(), gid, user["id"], user["name"], time.time()),
-        )
 
 
 def client_ip(request: Request) -> str:
@@ -225,8 +162,7 @@ async def schedule_loop() -> None:
     """Checks for challenges that started or ended, every few minutes."""
     while True:
         try:
-            await run_in_threadpool(push.run_schedule)
-            await run_in_threadpool(yearly.run_schedule)
+            await run_in_threadpool(challenges.run_schedule)
         except Exception:
             log.exception("Scheduled notifications failed")
         await asyncio.sleep(300)
@@ -235,6 +171,8 @@ async def schedule_loop() -> None:
 @asynccontextmanager
 async def lifespan(_: FastAPI):
     init_db()
+    with connect() as db:
+        challenges.seed_builtins(db)
     task = None
     if os.environ.get("DISABLE_SCHEDULER") not in ("1", "true"):
         task = asyncio.create_task(schedule_loop())
@@ -245,7 +183,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Survive the Season", lifespan=lifespan, dependencies=[Depends(auth.require_json)])
 User = Depends(auth.current_user)
-app.include_router(yearly.router)
+app.include_router(challenges.router)
 
 
 @app.get("/healthz")
@@ -266,7 +204,7 @@ def me_payload(db: sqlite3.Connection, user: sqlite3.Row) -> dict:
     ).fetchall()
     return {
         "id": user["id"], "email": user["email"], "name": user["name"], "groups": [dict(g) for g in groups],
-        "yearly": yearly.my_yearly(db, user["id"]),
+        **challenges.my_view(db, user["id"]),
     }
 
 
@@ -323,6 +261,7 @@ def signup(body: SignupIn, request: Request) -> dict:
                 "INSERT INTO users (id, email, name, pw_hash, created_at) VALUES (?, ?, ?, ?, ?)",
                 (uid, email, body.name.strip(), auth.hash_password(body.password), time.time()),
             )
+            challenges.play_builtins(db, uid)
             user = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
             send_verification(db, user, next_path)
         elif user["email_verified_at"] is None:
@@ -441,6 +380,7 @@ def change_password(body: PasswordIn, request: Request, response: Response, user
 
 @app.post("/api/groups", status_code=201)
 def create_group(body: GroupIn, user=User) -> dict:
+    """The owner picks which of their challenges the group's board shows."""
     gid = new_id()
     with connect() as db:
         db.execute(
@@ -448,6 +388,12 @@ def create_group(body: GroupIn, user=User) -> dict:
             (gid, body.name.strip(), new_invite(), time.time()),
         )
         add_member(db, gid, user, "owner")
+        allowed = challenges.plays(db, user["id"]) | {
+            r["id"] for r in db.execute("SELECT id FROM challenges WHERE owner_id = ?", (user["id"],))}
+        for cid in dict.fromkeys(body.challenge_ids):
+            if cid not in allowed:
+                raise HTTPException(404, "Challenge not found.")
+            db.execute("INSERT INTO group_challenges (group_id, challenge_id, added_at) VALUES (?, ?, ?)", (gid, cid, time.time()))
         return state(db, gid, user["id"])
 
 
@@ -582,142 +528,35 @@ def unsubscribe(body: EndpointIn, user=User) -> dict:
     return {"ok": True}
 
 
-# --- players ---
+# --- players without accounts ---
 
-@app.post("/api/groups/{gid}/people", status_code=201)
-def add_person(gid: str, body: PersonIn, user=User) -> dict:
-    """A player without an account, such as a kid."""
+@app.post("/api/groups/{gid}/kids", status_code=201)
+def add_kid(gid: str, body: KidIn, user=User) -> dict:
+    """A player without an account, such as a kid. They play every challenge on the group's board."""
     with connect() as db:
         membership(db, gid, user["id"])
-        db.execute(
-            "INSERT INTO people (id, group_id, name, created_at) VALUES (?,?,?,?)",
-            (new_id(), gid, body.name.strip(), time.time()),
-        )
+        db.execute("INSERT INTO kids (id, group_id, name, created_at) VALUES (?,?,?,?)", (new_id(), gid, body.name.strip(), time.time()))
         bump(db, gid)
         return state(db, gid, user["id"])
 
 
-@app.patch("/api/groups/{gid}/people/{pid}")
-def rename_person(gid: str, pid: str, body: PersonIn, user=User) -> dict:
+@app.patch("/api/groups/{gid}/kids/{kid}")
+def rename_kid(gid: str, kid: str, body: KidIn, user=User) -> dict:
     with connect() as db:
         membership(db, gid, user["id"])
-        owned(db, "people", gid, pid)
-        db.execute("UPDATE people SET name = ? WHERE id = ?", (body.name.strip(), pid))
+        owned(db, "kids", gid, kid)
+        db.execute("UPDATE kids SET name = ? WHERE id = ?", (body.name.strip(), kid))
         bump(db, gid)
         return state(db, gid, user["id"])
 
 
-@app.delete("/api/groups/{gid}/people/{pid}")
-def delete_person(gid: str, pid: str, user=User) -> dict:
+@app.delete("/api/groups/{gid}/kids/{kid}")
+def delete_kid(gid: str, kid: str, user=User) -> dict:
     with connect() as db:
         require_owner(membership(db, gid, user["id"]))
-        owned(db, "people", gid, pid)
-        db.execute("DELETE FROM people WHERE id = ?", (pid,))
-        db.execute("DELETE FROM yearly_outs WHERE subject = ?", (f"p:{pid}",))
-        bump(db, gid)
-        return state(db, gid, user["id"])
-
-
-# --- challenges ---
-
-@app.post("/api/groups/{gid}/challenges", status_code=201)
-def add_challenge(gid: str, body: ChallengeIn, user=User) -> dict:
-    body.check()
-    with connect() as db:
-        membership(db, gid, user["id"])
-        insert_challenge(db, gid, body.name.strip(), body.thing.strip(), body.start, body.end, body.season.strip())
-        bump(db, gid)
-        return state(db, gid, user["id"])
-
-
-@app.put("/api/groups/{gid}/challenges/{cid}")
-def update_challenge(gid: str, cid: str, body: ChallengeIn, user=User) -> dict:
-    body.check()
-    with connect() as db:
-        membership(db, gid, user["id"])
-        owned(db, "challenges", gid, cid)
-        sn, en = notified_flags(body.start, body.end)
-        db.execute(
-            'UPDATE challenges SET name=?, thing=?, start=?, "end"=?, season=?, start_notified=?, end_notified=? WHERE id=?',
-            (body.name.strip(), body.thing.strip(), body.start, body.end, body.season.strip(), sn, en, cid),
-        )
-        bump(db, gid)
-        return state(db, gid, user["id"])
-
-
-@app.delete("/api/groups/{gid}/challenges/{cid}")
-def delete_challenge(gid: str, cid: str, user=User) -> dict:
-    with connect() as db:
-        require_owner(membership(db, gid, user["id"]))
-        owned(db, "challenges", gid, cid)
-        db.execute("DELETE FROM challenges WHERE id = ?", (cid,))
-        bump(db, gid)
-        return state(db, gid, user["id"])
-
-
-@app.post("/api/groups/{gid}/seasons/{season}/copy")
-def copy_season(gid: str, season: str, body: NameIn, user=User) -> dict:
-    """Copy every challenge in `season` into a new season named body.name, dates moved forward a year."""
-    with connect() as db:
-        membership(db, gid, user["id"])
-        rows = db.execute(
-            'SELECT name, thing, start, "end" FROM challenges WHERE group_id = ? AND season = ?', (gid, season)
-        ).fetchall()
-        if not rows:
-            raise HTTPException(404, "No challenges in that season.")
-
-        def shift(d: str) -> str:
-            x = date.fromisoformat(d)
-            if x == black_friday(x.year):  # keep Black Friday starts on Black Friday
-                return black_friday(x.year + 1).isoformat()
-            try:
-                return x.replace(year=x.year + 1).isoformat()
-            except ValueError:  # Feb 29
-                return x.replace(year=x.year + 1, day=28).isoformat()
-
-        for r in rows:
-            insert_challenge(db, gid, r["name"], r["thing"], shift(r["start"]), shift(r["end"]), body.name.strip())
-        bump(db, gid)
-        return state(db, gid, user["id"])
-
-
-# --- outs ---
-
-@app.put("/api/groups/{gid}/challenges/{cid}/outs/{pid}")
-def mark_out(gid: str, cid: str, pid: str, body: OutIn, tasks: BackgroundTasks, user=User) -> dict:
-    with connect() as db:
-        membership(db, gid, user["id"])
-        c = owned(db, "challenges", gid, cid)
-        p = owned(db, "people", gid, pid)
-        was_out = db.execute("SELECT 1 FROM outs WHERE challenge_id = ? AND person_id = ?", (cid, pid)).fetchone()
-        if not (c["start"] <= body.date <= c["end"]):
-            raise HTTPException(422, "That date is outside the challenge.")
-        db.execute(
-            "INSERT INTO outs (challenge_id, person_id, date, note, marked_by) VALUES (?,?,?,?,?) "
-            "ON CONFLICT(challenge_id, person_id) DO UPDATE SET date = excluded.date, note = excluded.note, "
-            "marked_by = excluded.marked_by",
-            (cid, pid, body.date, body.note.strip(), user["id"]),
-        )
-        bump(db, gid)
-        result = state(db, gid, user["id"])
-    if not was_out:
-        left = sum(1 for x in result["people"] if not any(
-            o["person_id"] == x["id"] and o["challenge_id"] == cid for o in result["outs"]))
-        where = f" ({body.note.strip()})" if body.note.strip() else ""
-        tail = "Nobody is left!" if left == 0 else f"{left} still in."
-        tasks.add_task(
-            push.notify_group, gid, f"{p['name']} is out of {c['name']}", f"Got them on {push._fmt(body.date)}{where}. {tail}",
-            f"/g/{gid}", exclude_user=user["id"], tag=f"out-{cid}-{pid}",
-        )
-    return result
-
-
-@app.delete("/api/groups/{gid}/challenges/{cid}/outs/{pid}")
-def undo_out(gid: str, cid: str, pid: str, user=User) -> dict:
-    with connect() as db:
-        membership(db, gid, user["id"])
-        owned(db, "challenges", gid, cid)
-        db.execute("DELETE FROM outs WHERE challenge_id = ? AND person_id = ?", (cid, pid))
+        owned(db, "kids", gid, kid)
+        db.execute("DELETE FROM kids WHERE id = ?", (kid,))
+        db.execute("DELETE FROM results WHERE subject = ?", (f"k:{kid}",))
         bump(db, gid)
         return state(db, gid, user["id"])
 

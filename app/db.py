@@ -45,46 +45,68 @@ CREATE TABLE IF NOT EXISTS memberships (
     joined_at REAL NOT NULL,
     PRIMARY KEY (group_id, user_id)
 );
--- Players. A player can be linked to an account, or be someone without one (a kid, a grandparent).
-CREATE TABLE IF NOT EXISTS people (
+-- Players without accounts (kids, grandparents). They play every challenge their group shows.
+CREATE TABLE IF NOT EXISTS kids (
     id TEXT PRIMARY KEY,
     group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
-    user_id TEXT REFERENCES users(id) ON DELETE SET NULL,
     name TEXT NOT NULL,
     created_at REAL NOT NULL
 );
+-- A challenge. Built-in ones (the Christmas four) have a builtin_key and no owner.
+-- Yearly challenges use the anchor and offset rules (see dates.py); one-off ones use start_date and end_date.
 CREATE TABLE IF NOT EXISTS challenges (
     id TEXT PRIMARY KEY,
-    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
+    builtin_key TEXT UNIQUE,
     name TEXT NOT NULL,
     thing TEXT NOT NULL DEFAULT '',
-    start TEXT NOT NULL,
-    "end" TEXT NOT NULL,
-    season TEXT NOT NULL,
-    start_notified INTEGER NOT NULL DEFAULT 0,
-    end_notified INTEGER NOT NULL DEFAULT 0
+    recurring INTEGER NOT NULL,
+    start_anchor TEXT,
+    start_offset INTEGER NOT NULL DEFAULT 0,
+    end_anchor TEXT,
+    end_offset INTEGER NOT NULL DEFAULT 0,
+    start_date TEXT,
+    end_date TEXT,
+    first_year INTEGER NOT NULL,
+    created_at REAL NOT NULL
 );
--- Yearly challenges (see yearly.py): who removed which, results by person and year, and which
--- start and end notifications have gone out.
-CREATE TABLE IF NOT EXISTS yearly_optouts (
+-- Who is playing which challenge. Yearly ones carry on every year until they leave.
+CREATE TABLE IF NOT EXISTS plays (
     user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
-    key TEXT NOT NULL,
-    PRIMARY KEY (user_id, key)
+    challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
+    joined_at REAL NOT NULL,
+    PRIMARY KEY (user_id, challenge_id)
 );
-CREATE TABLE IF NOT EXISTS yearly_outs (
-    subject TEXT NOT NULL,
-    key TEXT NOT NULL,
+-- One result per player, per challenge, per season. subject is "u:<user id>" or "k:<kid id>".
+CREATE TABLE IF NOT EXISTS results (
+    challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
     year INTEGER NOT NULL,
+    subject TEXT NOT NULL,
     date TEXT NOT NULL,
     note TEXT NOT NULL DEFAULT '',
     marked_by TEXT REFERENCES users(id) ON DELETE SET NULL,
-    PRIMARY KEY (subject, key, year)
+    PRIMARY KEY (challenge_id, year, subject)
 );
-CREATE TABLE IF NOT EXISTS yearly_notified (
-    key TEXT NOT NULL,
+-- Which challenges a group shows on its board.
+CREATE TABLE IF NOT EXISTS group_challenges (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
+    added_at REAL NOT NULL,
+    PRIMARY KEY (group_id, challenge_id)
+);
+-- "Don't show me here": a member who plays a challenge but sits it out on one group's board.
+CREATE TABLE IF NOT EXISTS group_hidden (
+    group_id TEXT NOT NULL REFERENCES groups(id) ON DELETE CASCADE,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
+    PRIMARY KEY (group_id, user_id, challenge_id)
+);
+-- Start and end notifications already sent.
+CREATE TABLE IF NOT EXISTS challenge_notified (
+    challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
     year INTEGER NOT NULL,
     kind TEXT NOT NULL,
-    PRIMARY KEY (key, year, kind)
+    PRIMARY KEY (challenge_id, year, kind)
 );
 -- A browser or phone that turned notifications on.
 CREATE TABLE IF NOT EXISTS push_subscriptions (
@@ -94,17 +116,10 @@ CREATE TABLE IF NOT EXISTS push_subscriptions (
     auth TEXT NOT NULL,
     created_at REAL NOT NULL
 );
-CREATE TABLE IF NOT EXISTS outs (
-    challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
-    person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
-    date TEXT NOT NULL,
-    note TEXT NOT NULL DEFAULT '',
-    marked_by TEXT REFERENCES users(id) ON DELETE SET NULL,
-    PRIMARY KEY (challenge_id, person_id)
-);
 CREATE INDEX IF NOT EXISTS memberships_user ON memberships(user_id);
-CREATE INDEX IF NOT EXISTS people_group ON people(group_id);
-CREATE INDEX IF NOT EXISTS challenges_group ON challenges(group_id);
+CREATE INDEX IF NOT EXISTS kids_group ON kids(group_id);
+CREATE INDEX IF NOT EXISTS plays_challenge ON plays(challenge_id);
+CREATE INDEX IF NOT EXISTS group_challenges_challenge ON group_challenges(challenge_id);
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
 CREATE INDEX IF NOT EXISTS push_user ON push_subscriptions(user_id);
 CREATE INDEX IF NOT EXISTS email_tokens_user ON email_tokens(user_id, purpose);
@@ -127,10 +142,7 @@ def _migrate(db: sqlite3.Connection) -> None:
     cols = {r["name"] for r in db.execute("PRAGMA table_info(users)")}
     if "email_verified_at" not in cols:
         db.execute("ALTER TABLE users ADD COLUMN email_verified_at REAL")
-    cols = {r["name"] for r in db.execute("PRAGMA table_info(challenges)")}
-    for col in ("start_notified", "end_notified"):
-        if col not in cols:
-            db.execute(f"ALTER TABLE challenges ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
+
 
 
 @contextmanager

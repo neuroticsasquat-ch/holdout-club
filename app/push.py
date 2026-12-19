@@ -11,7 +11,7 @@ import json
 import logging
 import os
 import sqlite3
-from datetime import date, datetime, timedelta
+from datetime import date
 from zoneinfo import ZoneInfo
 
 from .db import connect
@@ -84,18 +84,12 @@ def notify_users(user_ids: list[str], title: str, body: str, url: str, tag: str 
             db.executemany("DELETE FROM push_subscriptions WHERE endpoint = ?", [(e,) for e in dead])
 
 
-# ---------- challenge start and end ----------
+# ---------- wording ----------
 
 def _names(items: list[str]) -> str:
     if len(items) <= 2:
         return " and ".join(items)
     return ", ".join(items[:-1]) + ", and " + items[-1]
-
-
-def results_text(db: sqlite3.Connection, cid: str, gid: str) -> str:
-    people = db.execute("SELECT id, name FROM people WHERE group_id = ? ORDER BY created_at", (gid,)).fetchall()
-    out = {r["person_id"]: r["date"] for r in db.execute("SELECT person_id, date FROM outs WHERE challenge_id = ?", (cid,))}
-    return results_from([(p["name"], out.get(p["id"])) for p in people])
 
 
 def results_from(players: list[tuple[str, str | None]]) -> str:
@@ -110,35 +104,6 @@ def results_from(players: list[tuple[str, str | None]]) -> str:
     if len(survivors) == 1:
         return f"{survivors[0]} is the only survivor!"
     return f"Survivors: {_names(survivors)}."
-
-
-def run_schedule(now: datetime | None = None) -> None:
-    """Send start and end notifications that are due. Safe to run as often as you like."""
-    now = (now or datetime.now(app_tz())).astimezone(app_tz())
-    today = now.date()
-    with connect() as db:
-        starting = db.execute(
-            "SELECT * FROM challenges WHERE start <= ? AND \"end\" >= ? AND start_notified = 0", (today.isoformat(), today.isoformat())
-        ).fetchall()
-        # A challenge's last day ends at 11:59pm, so its results go out the next morning's first check.
-        ending = db.execute(
-            "SELECT * FROM challenges WHERE \"end\" < ? AND end_notified = 0", (today.isoformat(),)
-        ).fetchall()
-        # Don't announce challenges that were already long over or long started when they were created.
-        for c in starting:
-            db.execute("UPDATE challenges SET start_notified = 1 WHERE id = ?", (c["id"],))
-        for c in ending:
-            db.execute("UPDATE challenges SET start_notified = 1, end_notified = 1 WHERE id = ?", (c["id"],))
-        results = {c["id"]: results_text(db, c["id"], c["group_id"]) for c in ending}
-
-    for c in starting:
-        if date.fromisoformat(c["start"]) >= today - timedelta(days=1):
-            thing = f" Avoid {c['thing']}." if c["thing"] else ""
-            notify_group(c["group_id"], f"{c['name']} has started", f"Good luck!{thing} It runs through {_fmt(c['end'])}.",
-                         f"/g/{c['group_id']}", tag=f"start-{c['id']}")
-    for c in ending:
-        if date.fromisoformat(c["end"]) >= today - timedelta(days=2):
-            notify_group(c["group_id"], f"{c['name']} is over", results[c["id"]], f"/g/{c['group_id']}", tag=f"end-{c['id']}")
 
 
 def _fmt(d: str) -> str:
