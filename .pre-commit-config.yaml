@@ -1,0 +1,68 @@
+minimum_pre_commit_version: "3.5.0"
+
+# Every Python hook calls a Taskfile target, and the target runs inside the dev container
+# (~/projects/tbc-localdev-infra/CONVENTIONS.md). The Taskfile is the only place the toolchain
+# is invoked, so the hooks and `task <x>` can't drift apart. The container must be up
+# (`task up`) and rebuilt after a dependency change (`task build`).
+#
+# The hooks run what the shared `python` workflow runs, from the same pyproject.toml config,
+# so a commit that passes them passes CI's `python` job. They check and never fix: run
+# `task format` yourself before committing.
+#
+# Exception: actionlint and shellcheck run on the host. They read only the CI files and the
+# shell scripts, never the app, and the dev image doesn't carry them.
+#
+# The image check (CI's `image` job) is not a hook. Run
+# `docker build -t survive-the-season:ci . && bash .github/ci/smoke.sh survive-the-season:ci`
+# when the Dockerfile or the start-up changes.
+repos:
+  - repo: local
+    hooks:
+      - id: lock
+        name: uv lock --check (container)
+        entry: task deps:check
+        language: system
+        pass_filenames: false
+        files: ^pyproject\.toml$|^uv\.lock$
+
+      - id: lint
+        name: ruff check (container)
+        entry: task lint
+        language: system
+        pass_filenames: false
+        files: \.py$|^pyproject\.toml$|^uv\.lock$
+
+      - id: format
+        name: ruff format --check (container)
+        entry: task format:check
+        language: system
+        pass_filenames: false
+        files: \.py$|^pyproject\.toml$|^uv\.lock$
+
+      - id: typecheck
+        name: pyright (container)
+        entry: task typecheck
+        language: system
+        pass_filenames: false
+        files: \.py$|^pyproject\.toml$|^uv\.lock$
+
+      # `verbose` prints pytest's slowest tests (--durations, pyproject.toml) on every commit.
+      - id: test
+        name: pytest (container)
+        entry: task test
+        language: system
+        pass_filenames: false
+        verbose: true
+        files: \.py$|^pyproject\.toml$|^uv\.lock$
+
+      - id: actionlint
+        name: actionlint (host)
+        entry: actionlint
+        language: system
+        files: ^\.github/workflows/.*\.yml$
+
+      - id: shellcheck
+        name: shellcheck (host)
+        entry: shellcheck
+        language: system
+        files: \.sh$

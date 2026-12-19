@@ -1,0 +1,47 @@
+[project]
+name = "survive-the-season"
+version = "0.1.0"
+description = "Keep score on avoid-the-thing challenges, like Whamageddon, with a group"
+readme = "README.md"
+requires-python = ">=3.13"
+dependencies = [
+    "fastapi>=0.168.3",
+    "pywebpush>=2.5.0",
+    "tzdata>=2025.2",
+    "uvicorn[standard]>=0.34.0",
+]
+
+[dependency-groups]
+dev = [
+    "httpx2>=2.18.1",
+    # The bundled Node: the slim image's own can't load pyright's downloaded one (libatomic).
+    "pyright[nodejs]>=1.1.414",
+    "pytest>=9.0.3",
+    "ruff>=0.17.7",
+]
+
+[tool.uv]
+package = false
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+extend-exclude = [".claude"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "RUF"]
+
+# CI runs pyright through the shared python.yml, in its default (standard) mode. No venvPath/venv:
+# pyright takes the interpreter from PATH, which is CI's .venv under `uv run` and /opt/venv in the
+# dev container (the Dockerfile's UV_PROJECT_ENVIRONMENT).
+[tool.pyright]
+include = ["app", "scripts", "tests"]
+exclude = ["**/__pycache__"]
+pythonVersion = "3.13"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+# The app is not an installed package (tool.uv.package), so `import app` resolves from the root.
+pythonpath = ["."]
+# The pre-commit hook prints the slowest tests on every commit.
+addopts = "-ra --durations=5"

@@ -24,7 +24,6 @@ from .db import connect, init_db
 STATIC_DIR = Path(__file__).parent / "static"
 
 
-
 def new_id() -> str:
     return secrets.token_urlsafe(9)
 
@@ -92,9 +91,11 @@ class RoleIn(BaseModel):
 
 # ---------- group helpers ----------
 
+
 def membership(db: sqlite3.Connection, gid: str, uid: str) -> sqlite3.Row:
     row = db.execute(
-        "SELECT g.*, m.role FROM groups g JOIN memberships m ON m.group_id = g.id WHERE g.id = ? AND m.user_id = ?",
+        "SELECT g.*, m.role FROM groups g JOIN memberships m ON m.group_id = g.id WHERE g.id = ? "
+        "AND m.user_id = ?",
         (gid, uid),
     ).fetchone()
     if row is None:
@@ -113,14 +114,18 @@ def bump(db: sqlite3.Connection, gid: str) -> None:
 
 
 def owned(db: sqlite3.Connection, table: str, gid: str, item_id: str) -> sqlite3.Row:
-    row = db.execute(f"SELECT * FROM {table} WHERE id = ? AND group_id = ?", (item_id, gid)).fetchone()
+    row = db.execute(
+        f"SELECT * FROM {table} WHERE id = ? AND group_id = ?", (item_id, gid)
+    ).fetchone()
     if row is None:
         raise HTTPException(404, "Not found.")
     return row
 
 
 def owner_count(db: sqlite3.Connection, gid: str) -> int:
-    return db.execute("SELECT COUNT(*) FROM memberships WHERE group_id = ? AND role = 'owner'", (gid,)).fetchone()[0]
+    return db.execute(
+        "SELECT COUNT(*) FROM memberships WHERE group_id = ? AND role = 'owner'", (gid,)
+    ).fetchone()[0]
 
 
 def state(db: sqlite3.Connection, gid: str, uid: str) -> dict:
@@ -181,7 +186,9 @@ async def lifespan(_: FastAPI):
         task.cancel()
 
 
-app = FastAPI(title="Survive the Season", lifespan=lifespan, dependencies=[Depends(auth.require_json)])
+app = FastAPI(
+    title="Survive the Season", lifespan=lifespan, dependencies=[Depends(auth.require_json)]
+)
 User = Depends(auth.current_user)
 app.include_router(challenges.router)
 
@@ -203,7 +210,10 @@ def me_payload(db: sqlite3.Connection, user: sqlite3.Row) -> dict:
         (user["id"],),
     ).fetchall()
     return {
-        "id": user["id"], "email": user["email"], "name": user["name"], "groups": [dict(g) for g in groups],
+        "id": user["id"],
+        "email": user["email"],
+        "name": user["name"],
+        "groups": [dict(g) for g in groups],
         **challenges.my_view(db, user["id"]),
     }
 
@@ -219,7 +229,9 @@ def send_or_502(to: str, subject: str, text: str, button: tuple[str, str]) -> No
     try:
         mail.send(to, subject, text, button)
     except mail.MailError:
-        raise HTTPException(502, "We couldn't send the email just now. Try again in a few minutes.")
+        raise HTTPException(
+            502, "We couldn't send the email just now. Try again in a few minutes."
+        ) from None
 
 
 def send_verification(db: sqlite3.Connection, user: sqlite3.Row, next_path: str | None) -> None:
@@ -227,7 +239,8 @@ def send_verification(db: sqlite3.Connection, user: sqlite3.Row, next_path: str 
     send_or_502(
         user["email"],
         "Confirm your email for Survive the Season",
-        f"Hi {user['name']},\n\nConfirm your email to finish setting up your Survive the Season account. "
+        f"Hi {user['name']},\n\nConfirm your email to finish setting up your Survive the Season "
+        "account. "
         "The link works for 48 hours.\n\nIf you didn't sign up, you can ignore this email.",
         ("Confirm my email", f"{mail.app_url()}/verify?token={token}"),
     )
@@ -239,7 +252,8 @@ def send_reset(db: sqlite3.Connection, user: sqlite3.Row) -> None:
         user["email"],
         "Reset your Survive the Season password",
         f"Hi {user['name']},\n\nSomeone asked to reset the password for this account. "
-        "The link works for one hour and can be used once.\n\nIf it wasn't you, you can ignore this email "
+        "The link works for one hour and can be used once.\n\nIf it wasn't you, you can ignore "
+        "this email "
         "and your password stays the same.",
         ("Choose a new password", f"{mail.app_url()}/reset?token={token}"),
     )
@@ -247,8 +261,11 @@ def send_reset(db: sqlite3.Connection, user: sqlite3.Row) -> None:
 
 @app.post("/api/auth/signup", status_code=202)
 def signup(body: SignupIn, request: Request) -> dict:
-    """Creates an unconfirmed account and emails a confirmation link. The answer is the same whether
-    or not the email already has an account, so the form can't be used to find out who's signed up."""
+    """Creates an unconfirmed account and emails a confirmation link.
+
+    The answer is the same whether or not the email already has an account, so the form can't be
+    used to find out who's signed up.
+    """
     auth.auth_limiter.check(client_ip(request))
     email = body.email.strip().lower()
     auth.email_limiter.check(email)
@@ -282,10 +299,13 @@ def verify(body: TokenIn, response: Response) -> dict:
     with connect() as db:
         tok = auth.use_email_token(db, body.token, "verify")
         db.execute(
-            "UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", (time.time(), tok["user_id"])
+            "UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?",
+            (time.time(), tok["user_id"]),
         )
         auth.start_session(db, response, tok["user_id"])
-        user = db.execute("SELECT id, email, name FROM users WHERE id = ?", (tok["user_id"],)).fetchone()
+        user = db.execute(
+            "SELECT id, email, name FROM users WHERE id = ?", (tok["user_id"],)
+        ).fetchone()
         return {**me_payload(db, user), "next": safe_next(tok["next_path"])}
 
 
@@ -321,7 +341,8 @@ def reset_password(body: ResetIn, request: Request, response: Response) -> dict:
         uid = tok["user_id"]
         # Opening the emailed link also proves they own the address.
         db.execute(
-            "UPDATE users SET pw_hash = ?, email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?",
+            "UPDATE users SET pw_hash = ?, email_verified_at = COALESCE(email_verified_at, ?) "
+            "WHERE id = ?",
             (auth.hash_password(body.password), time.time(), uid),
         )
         db.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))  # sign out every device
@@ -334,7 +355,9 @@ def reset_password(body: ResetIn, request: Request, response: Response) -> dict:
 def login(body: LoginIn, request: Request, response: Response) -> dict:
     auth.auth_limiter.check(client_ip(request))
     with connect() as db:
-        row = db.execute("SELECT * FROM users WHERE email = ?", (body.email.strip().lower(),)).fetchone()
+        row = db.execute(
+            "SELECT * FROM users WHERE email = ?", (body.email.strip().lower(),)
+        ).fetchone()
         ok = auth.verify_password(body.password, row["pw_hash"] if row else auth._DUMMY_HASH)
         if not (row and ok):
             raise HTTPException(401, "That email and password don't match.")
@@ -360,7 +383,10 @@ def me(user=User) -> dict:
 def update_me(body: ProfileIn, user=User) -> dict:
     with connect() as db:
         db.execute("UPDATE users SET name = ? WHERE id = ?", (body.name.strip(), user["id"]))
-        return me_payload(db, db.execute("SELECT id, email, name FROM users WHERE id = ?", (user["id"],)).fetchone())
+        return me_payload(
+            db,
+            db.execute("SELECT id, email, name FROM users WHERE id = ?", (user["id"],)).fetchone(),
+        )
 
 
 @app.post("/api/me/password")
@@ -370,13 +396,18 @@ def change_password(body: PasswordIn, request: Request, response: Response, user
         row = db.execute("SELECT pw_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
         if not auth.verify_password(body.current, row["pw_hash"]):
             raise HTTPException(403, "Your current password isn't right.")
-        db.execute("UPDATE users SET pw_hash = ? WHERE id = ?", (auth.hash_password(body.new), user["id"]))
-        db.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))  # sign out other devices
+        db.execute(
+            "UPDATE users SET pw_hash = ? WHERE id = ?", (auth.hash_password(body.new), user["id"])
+        )
+        db.execute(
+            "DELETE FROM sessions WHERE user_id = ?", (user["id"],)
+        )  # sign out other devices
         auth.start_session(db, response, user["id"])
     return {"ok": True}
 
 
 # --- groups ---
+
 
 @app.post("/api/groups", status_code=201)
 def create_group(body: GroupIn, user=User) -> dict:
@@ -389,11 +420,16 @@ def create_group(body: GroupIn, user=User) -> dict:
         )
         add_member(db, gid, user, "owner")
         allowed = challenges.plays(db, user["id"]) | {
-            r["id"] for r in db.execute("SELECT id FROM challenges WHERE owner_id = ?", (user["id"],))}
+            r["id"]
+            for r in db.execute("SELECT id FROM challenges WHERE owner_id = ?", (user["id"],))
+        }
         for cid in dict.fromkeys(body.challenge_ids):
             if cid not in allowed:
                 raise HTTPException(404, "Challenge not found.")
-            db.execute("INSERT INTO group_challenges (group_id, challenge_id, added_at) VALUES (?, ?, ?)", (gid, cid, time.time()))
+            db.execute(
+                "INSERT INTO group_challenges (group_id, challenge_id, added_at) VALUES (?, ?, ?)",
+                (gid, cid, time.time()),
+            )
         return state(db, gid, user["id"])
 
 
@@ -467,14 +503,20 @@ def set_role(gid: str, uid: str, body: RoleIn, user=User) -> dict:
         target = membership(db, gid, uid)
         if target["role"] == "owner" and body.role == "member" and owner_count(db, gid) == 1:
             raise HTTPException(409, "A group needs at least one owner.")
-        db.execute("UPDATE memberships SET role = ? WHERE group_id = ? AND user_id = ?", (body.role, gid, uid))
+        db.execute(
+            "UPDATE memberships SET role = ? WHERE group_id = ? AND user_id = ?",
+            (body.role, gid, uid),
+        )
         bump(db, gid)
         return state(db, gid, user["id"])
 
 
 @app.delete("/api/groups/{gid}/members/{uid}")
 def remove_member(gid: str, uid: str, user=User) -> dict:
-    """Owners can remove anyone; anyone can remove themselves (leave). Their player and scores stay."""
+    """Owners can remove anyone; anyone can remove themselves (leave).
+
+    Their player and scores stay.
+    """
     with connect() as db:
         me_m = membership(db, gid, user["id"])
         if uid != user["id"]:
@@ -490,6 +532,7 @@ def remove_member(gid: str, uid: str, user=User) -> dict:
 
 
 # --- notifications ---
+
 
 class PushKeys(BaseModel):
     p256dh: str = Field(max_length=200)
@@ -514,8 +557,10 @@ def push_key() -> dict:
 def subscribe(body: PushSubIn, user=User) -> dict:
     with connect() as db:
         db.execute(
-            "INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth, created_at) VALUES (?,?,?,?,?) "
-            "ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = excluded.p256dh, auth = excluded.auth",
+            "INSERT INTO push_subscriptions (endpoint, user_id, p256dh, auth, created_at) VALUES "
+            "(?,?,?,?,?) "
+            "ON CONFLICT(endpoint) DO UPDATE SET user_id = excluded.user_id, p256dh = "
+            "excluded.p256dh, auth = excluded.auth",
             (body.endpoint, user["id"], body.keys.p256dh, body.keys.auth, time.time()),
         )
     return {"ok": True}
@@ -524,18 +569,28 @@ def subscribe(body: PushSubIn, user=User) -> dict:
 @app.post("/api/push/unsubscribe")
 def unsubscribe(body: EndpointIn, user=User) -> dict:
     with connect() as db:
-        db.execute("DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?", (body.endpoint, user["id"]))
+        db.execute(
+            "DELETE FROM push_subscriptions WHERE endpoint = ? AND user_id = ?",
+            (body.endpoint, user["id"]),
+        )
     return {"ok": True}
 
 
 # --- players without accounts ---
 
+
 @app.post("/api/groups/{gid}/kids", status_code=201)
 def add_kid(gid: str, body: KidIn, user=User) -> dict:
-    """A player without an account, such as a kid. They play every challenge on the group's board."""
+    """A player without an account, such as a kid.
+
+    They play every challenge on the group's board.
+    """
     with connect() as db:
         membership(db, gid, user["id"])
-        db.execute("INSERT INTO kids (id, group_id, name, created_at) VALUES (?,?,?,?)", (new_id(), gid, body.name.strip(), time.time()))
+        db.execute(
+            "INSERT INTO kids (id, group_id, name, created_at) VALUES (?,?,?,?)",
+            (new_id(), gid, body.name.strip(), time.time()),
+        )
         bump(db, gid)
         return state(db, gid, user["id"])
 
@@ -574,7 +629,9 @@ def manifest() -> FileResponse:
 @app.get("/sw.js")
 def service_worker() -> FileResponse:
     # Served from the root so its scope covers the whole app.
-    return FileResponse(STATIC_DIR / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"})
+    return FileResponse(
+        STATIC_DIR / "sw.js", media_type="text/javascript", headers={"Cache-Control": "no-cache"}
+    )
 
 
 @app.get("/")

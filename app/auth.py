@@ -24,8 +24,8 @@ _N, _R, _P = 2**14, 8, 1
 def hash_password(password: str) -> str:
     salt = os.urandom(16)
     dk = hashlib.scrypt(password.encode(), salt=salt, n=_N, r=_R, p=_P, dklen=32)
-    return "scrypt${}${}${}${}${}".format(
-        _N, _R, _P, base64.b64encode(salt).decode(), base64.b64encode(dk).decode()
+    return (
+        f"scrypt${_N}${_R}${_P}${base64.b64encode(salt).decode()}${base64.b64encode(dk).decode()}"
     )
 
 
@@ -34,7 +34,12 @@ def verify_password(password: str, stored: str) -> bool:
         _, n, r, p, salt, dk = stored.split("$")
         expected = base64.b64decode(dk)
         got = hashlib.scrypt(
-            password.encode(), salt=base64.b64decode(salt), n=int(n), r=int(r), p=int(p), dklen=len(expected)
+            password.encode(),
+            salt=base64.b64decode(salt),
+            n=int(n),
+            r=int(r),
+            p=int(p),
+            dklen=len(expected),
         )
         return hmac.compare_digest(got, expected)
     except (ValueError, TypeError):
@@ -61,8 +66,13 @@ def start_session(db: sqlite3.Connection, response: Response, user_id: str) -> N
     )
     db.execute("DELETE FROM sessions WHERE expires_at < ?", (time.time(),))
     response.set_cookie(
-        SESSION_COOKIE, token, max_age=SESSION_DAYS * 86400, httponly=True,
-        secure=cookie_secure(), samesite="lax", path="/",
+        SESSION_COOKIE,
+        token,
+        max_age=SESSION_DAYS * 86400,
+        httponly=True,
+        secure=cookie_secure(),
+        samesite="lax",
+        path="/",
     )
 
 
@@ -122,12 +132,18 @@ email_limiter = RateLimiter(limit=3, window_s=3600)
 TOKEN_LIFETIME = {"verify": 48 * 3600, "reset": 3600}
 
 
-def issue_email_token(db: sqlite3.Connection, user_id: str, purpose: str, next_path: str | None = None) -> str:
-    """Make a one-time token for an email link. Earlier unused tokens for the same purpose stop working."""
+def issue_email_token(
+    db: sqlite3.Connection, user_id: str, purpose: str, next_path: str | None = None
+) -> str:
+    """Make a one-time token for an email link.
+
+    Earlier unused tokens for the same purpose stop working.
+    """
     db.execute("DELETE FROM email_tokens WHERE user_id = ? AND purpose = ?", (user_id, purpose))
     token = secrets.token_urlsafe(32)
     db.execute(
-        "INSERT INTO email_tokens (token_hash, user_id, purpose, next_path, expires_at) VALUES (?, ?, ?, ?, ?)",
+        "INSERT INTO email_tokens (token_hash, user_id, purpose, next_path, expires_at) VALUES "
+        "(?, ?, ?, ?, ?)",
         (_token_hash(token), user_id, purpose, next_path, time.time() + TOKEN_LIFETIME[purpose]),
     )
     return token
@@ -135,10 +151,15 @@ def issue_email_token(db: sqlite3.Connection, user_id: str, purpose: str, next_p
 
 def use_email_token(db: sqlite3.Connection, token: str, purpose: str) -> sqlite3.Row:
     row = db.execute(
-        "SELECT * FROM email_tokens WHERE token_hash = ? AND purpose = ?", (_token_hash(token), purpose)
+        "SELECT * FROM email_tokens WHERE token_hash = ? AND purpose = ?",
+        (_token_hash(token), purpose),
     ).fetchone()
     if not row or row["used_at"] or row["expires_at"] < time.time():
         what = "confirmation" if purpose == "verify" else "reset"
-        raise HTTPException(400, f"That {what} link has expired or was already used. Ask for a new one.")
-    db.execute("UPDATE email_tokens SET used_at = ? WHERE token_hash = ?", (time.time(), row["token_hash"]))
+        raise HTTPException(
+            400, f"That {what} link has expired or was already used. Ask for a new one."
+        )
+    db.execute(
+        "UPDATE email_tokens SET used_at = ? WHERE token_hash = ?", (time.time(), row["token_hash"])
+    )
     return row

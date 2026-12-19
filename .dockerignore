@@ -1,6 +1,15 @@
 .git
+.github
 .venv
+.idea
+.vscode
+.claude
 data
 tests
-__pycache__
+
+# Local secrets and caches that have no place in the build context.
+.env
+.DS_Store
+**/__pycache__
 .pytest_cache
+.ruff_cache

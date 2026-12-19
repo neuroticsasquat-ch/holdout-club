@@ -35,7 +35,8 @@ def send(to: str, subject: str, text: str, button: tuple[str, str] | None = None
         body_html += (
             f'<p><a href="{html.escape(url)}" style="display:inline-block;padding:10px 16px;'
             f'background:#1f5130;color:#fff;border-radius:8px;text-decoration:none">{html.escape(label)}</a></p>'
-            f'<p style="color:#6b675e;font-size:13px">Or paste this link into your browser: {html.escape(url)}</p>'
+            '<p style="color:#6b675e;font-size:13px">'
+            f"Or paste this link into your browser: {html.escape(url)}</p>"
         )
         text = f"{text}\n\n{label}: {url}"
     message = {
@@ -43,19 +44,28 @@ def send(to: str, subject: str, text: str, button: tuple[str, str] | None = None
         "to": [to],
         "subject": subject,
         "text": text,
-        "html": f'<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:16px;line-height:1.5;color:#1d1d1b">{body_html}</div>',
+        "html": (
+            '<div style="font-family:-apple-system,Segoe UI,Roboto,sans-serif;font-size:16px;'
+            f'line-height:1.5;color:#1d1d1b">{body_html}</div>'
+        ),
     }
 
     key = os.environ.get("RESEND_API_KEY")
     if not key:
         OUTBOX.append(message)
-        log.warning("RESEND_API_KEY not set; email to %s not sent.\nSubject: %s\n%s", to, subject, text)
+        log.warning(
+            "RESEND_API_KEY not set; email to %s not sent.\nSubject: %s\n%s", to, subject, text
+        )
         return
 
     req = urllib.request.Request(
         RESEND_URL,
         data=json.dumps(message).encode(),
-        headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json", "User-Agent": "survive-the-season"},
+        headers={
+            "Authorization": f"Bearer {key}",
+            "Content-Type": "application/json",
+            "User-Agent": "survive-the-season",
+        },
         method="POST",
     )
     try:

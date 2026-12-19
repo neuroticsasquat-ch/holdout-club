@@ -25,14 +25,30 @@ stretch of days. Whoever runs into the thing is out; whoever lasts to the end su
 
 ## Run locally
 
+Local dev runs in Docker on the shared
+[tbc-localdev-infra](https://github.com/tomboone/tbc-localdev-infra) stack, which must be
+cloned at `~/projects/tbc-localdev-infra`. Traefik serves the app at https://survive.localhost.
+Everything runs through [Task](https://taskfile.dev), inside the container:
+
 ```bash
-python -m venv .venv && source .venv/bin/activate
-pip install -r requirements-dev.txt
-COOKIE_SECURE=0 uvicorn app.main:app --reload
-pytest
+task up          # start the shared infra and the app
+task logs        # follow the logs; sign-up and reset links show up here
+task test        # pytest (task test -- tests/test_api.py -k reset)
+task lint        # ruff check
+task format      # ruff format
+task typecheck   # pyright
+task build       # after a dependency or Dockerfile change
+task down
 ```
 
-The database lives in `$DATA_DIR/survive.db` (default `./data`).
+Dependencies are managed with uv: `task deps:add -- <package>` (or `deps:add-dev`), then
+`task build`. Run `pre-commit install` once; the hooks run lint, format, typecheck and tests in
+the container, the same checks as CI.
+
+Without `RESEND_API_KEY`, emails go to the log. For web push, put a key pair from `task keys` in
+a `.env` file (see `.env.example`) and run `task up` again.
+
+The database lives in `$DATA_DIR/survive.db` (`/data`, the `data` volume, in the container).
 
 ## Configuration
 
@@ -41,7 +57,7 @@ The database lives in `$DATA_DIR/survive.db` (default `./data`).
 | `APP_URL` | `http://localhost:8000` | Public base URL, used in email links. Set it to your real domain. |
 | `RESEND_API_KEY` | unset | Resend API key. Without it, emails are printed to the log instead of sent. |
 | `MAIL_FROM` | `Survive the Season <onboarding@resend.dev>` | Sender. Use an address on a domain you've verified in Resend. |
-| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | unset | Web push keys. Make a pair with `python scripts/make_vapid_keys.py`. Without them, notifications are only logged. |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | unset | Web push keys. Make a pair with `task keys`. Without them, notifications are only logged. |
 | `VAPID_SUBJECT` | `mailto:admin@example.com` | A contact address push services can reach you at, as `mailto:you@yourdomain`. |
 | `APP_TZ` | `America/New_York` | Time zone challenge days are counted in. |
 | `DATA_DIR` | `./data` | Where `survive.db` lives. `/data` in the container. |
@@ -50,7 +66,7 @@ The database lives in `$DATA_DIR/survive.db` (default `./data`).
 ## Deploy on Coolify
 
 1. In Coolify, add a new resource from this GitHub repo.
-2. Pick **Docker Compose** as the build pack (it uses `docker-compose.yml`), or **Dockerfile** if you'd rather manage the volume yourself.
+2. Pick **Docker Compose** as the build pack and set the Docker Compose location to `/docker-compose.prod.yml` (`docker-compose.yml` is the local dev one), or **Dockerfile** if you'd rather manage the volume yourself.
 3. Set the domain on the `app` service, port `8000`.
 4. If you use the Dockerfile build pack, add a persistent storage volume mounted at `/data`. The compose file already declares `survive-data:/data`.
 5. Add the environment variables `APP_URL`, `RESEND_API_KEY`, `MAIL_FROM`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`. In Resend, verify the domain you send from first. Keep the VAPID keys the same between deploys, because changing them cuts off every device that turned notifications on.
@@ -58,10 +74,17 @@ The database lives in `$DATA_DIR/survive.db` (default `./data`).
 
 HTTPS matters: browsers only install a PWA and run the service worker over HTTPS, which Coolify's proxy handles.
 
+## CI
+
+`ci` runs the shared `neuroticsasquat-ch/workflows` callers: `python` (uv, ruff, pyright,
+pytest) and `image` (builds the production image, checks it isn't root, runs
+`.github/ci/smoke.sh`). Dependabot opens updates against `updates/dependencies`, and the
+`dependencies` workflow merges them there and promotes the branch to `main` on Saturdays.
+
 ## Regenerating the icons
 
 ```bash
-python scripts/make_icons.py app/static
+task icons
 ```
 
 ## API

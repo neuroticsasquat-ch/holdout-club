@@ -1,0 +1,34 @@
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+# A newer push to a PR cancels its older run; runs on main are never cancelled.
+concurrency:
+  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+permissions:
+  contents: read
+
+# No `publish` job: Coolify builds the image from `main` (docker-compose.prod.yml).
+jobs:
+  # uv sync, ruff check, ruff format --check, pyright, pytest. Scope and options live in pyproject.toml.
+  python:
+    uses: neuroticsasquat-ch/workflows/.github/workflows/python.yml@v1
+
+  # Builds the image (the last stage, `prod`) without pushing, checks it doesn't run as root,
+  # runs .github/ci/smoke.sh.
+  image:
+    uses: neuroticsasquat-ch/workflows/.github/workflows/image-check.yml@v1
+
+  ci: # the one required check; the name is the contract
+    if: always()
+    needs: [python, image] # every other job, extras included
+    runs-on: ubuntu-latest
+    steps:
+      - uses: neuroticsasquat-ch/workflows/actions/gate@v1
+        with:
+          needs: ${{ toJSON(needs) }}

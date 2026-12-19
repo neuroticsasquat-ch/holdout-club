@@ -1,0 +1,98 @@
+version: '3'
+
+# Traefik, Postgres, Mailpit and the external `proxy` network are the shared
+# tbc-localdev-infra stack; `task infra:up` starts it. Optional, so a checkout
+# without it (CI) still loads every task that doesn't need it. This app uses only
+# Traefik: its database is SQLite in the `data` volume, and it sends mail through
+# Resend's HTTP API, so Mailpit can't catch it.
+includes:
+  infra:
+    taskfile: ~/projects/tbc-localdev-infra/Taskfile.yml
+    dir: ~/projects/tbc-localdev-infra
+    optional: true
+
+vars:
+  COMPOSE: docker compose
+  SVC: survive-backend
+  EXEC: "{{.COMPOSE}} exec {{.SVC}}"
+
+tasks:
+  up:
+    desc: Start the shared infra and the app (detached; does not rebuild). It answers on https://survive.localhost
+    cmds:
+      - task: infra:up
+      - "{{.COMPOSE}} up -d --wait"
+
+  down:
+    desc: Stop and remove the app container (the shared infra and the data volume stay)
+    cmd: "{{.COMPOSE}} down"
+
+  restart:
+    desc: Restart the app container
+    cmd: "{{.COMPOSE}} restart {{.SVC}}"
+
+  build:
+    desc: Rebuild the dev image and recreate the container (after a dependency or Dockerfile change)
+    cmds:
+      - "{{.COMPOSE}} build"
+      - "{{.COMPOSE}} up -d --wait"
+
+  logs:
+    desc: Follow the app container's logs (sign-up and reset links show up here)
+    cmd: "{{.COMPOSE}} logs -f {{.SVC}}"
+
+  shell:
+    desc: Open a shell in the app container
+    cmd: "{{.EXEC}} bash"
+
+  ps:
+    desc: Show compose service status
+    cmd: "{{.COMPOSE}} ps"
+
+  test:
+    desc: "Run the test suite (usage: task test [-- tests/test_api.py])"
+    cmd: "{{.EXEC}} pytest {{.CLI_ARGS}}"
+
+  lint:
+    desc: Run ruff check
+    cmd: "{{.EXEC}} ruff check"
+
+  format:
+    desc: Run ruff format
+    cmd: "{{.EXEC}} ruff format"
+
+  format:check:
+    desc: "Run ruff format --check (usage: task format:check [-- <paths>])"
+    cmd: '{{.EXEC}} ruff format --check {{.CLI_ARGS | default "."}}'
+
+  typecheck:
+    desc: Run pyright
+    cmd: "{{.EXEC}} pyright"
+
+  keys:
+    desc: Print a new VAPID key pair, as NAME=value lines for .env
+    cmd: "{{.EXEC}} python scripts/make_vapid_keys.py"
+
+  icons:
+    desc: Regenerate the PNG app icons in app/static
+    cmd: "{{.EXEC}} python scripts/make_icons.py app/static"
+
+  deps:lock:
+    desc: Re-resolve uv.lock from pyproject.toml (then `task build`)
+    cmd: "{{.EXEC}} uv lock"
+
+  deps:check:
+    desc: Check that uv.lock matches pyproject.toml, as CI's `uv sync --locked` requires
+    cmd: "{{.EXEC}} uv lock --check"
+
+  deps:add:
+    desc: "Add a package (usage: task deps:add -- <package>, then `task build`)"
+    cmd: "{{.EXEC}} uv add {{.CLI_ARGS}}"
+
+  deps:add-dev:
+    desc: "Add a dev-group package (usage: task deps:add-dev -- <package>, then `task build`)"
+    cmd: "{{.EXEC}} uv add --dev {{.CLI_ARGS}}"
+
+  deps:remove:
+    desc: "Remove a package (usage: task deps:remove -- <package>, then `task build`)"
+    cmd: "{{.EXEC}} uv remove {{.CLI_ARGS}}"
