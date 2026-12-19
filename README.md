@@ -65,14 +65,34 @@ The database lives in `$DATA_DIR/holdout-club.db` (`/data`, the `data` volume, i
 
 ## Deploy on Coolify
 
-1. In Coolify, add a new resource from this GitHub repo.
-2. Pick **Docker Compose** as the build pack and set the Docker Compose location to `/docker-compose.prod.yml` (`docker-compose.yml` is the local dev one), or **Dockerfile** if you'd rather manage the volume yourself.
-3. Set the domain on the `app` service, port `8000`.
-4. If you use the Dockerfile build pack, add a persistent storage volume mounted at `/data`. The compose file already declares `holdout-club-data:/data`.
-5. Add the environment variables `APP_URL`, `RESEND_API_KEY`, `MAIL_FROM`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`. In Resend, verify the domain you send from first. Keep the VAPID keys the same between deploys, because changing them cuts off every device that turned notifications on.
-6. Deploy. Health check: `GET /healthz`.
+Production runs at **https://holdoutclub.com**, a Coolify Docker Compose app built from `main`.
+
+1. **DNS:** point an `A` record for the domain at the Coolify server. If the Coolify proxy gets its certificates through Cloudflare's DNS challenge, the proxy's Cloudflare API token must cover the domain's zone, or Traefik serves its self-signed default certificate.
+2. **Resend:** add and verify the sending domain, then create an API key with sending access for it.
+3. **Push keys:** make a VAPID pair once and keep it. Changing the keys cuts off every device that turned notifications on.
+   ```bash
+   uv run --no-project --with cryptography python scripts/make_vapid_keys.py
+   ```
+4. **Coolify:** add a resource from this GitHub repo, branch `main`, build pack **Docker Compose**, Docker Compose location `/docker-compose.prod.yml` (`docker-compose.yml` is the local dev one).
+5. **Domain:** on the `app` service, set `https://holdoutclub.com:8000`. The `:8000` tells the proxy which port the app listens on; the site is served on 443. Use one domain only: sessions and the installed app belong to one origin, so redirect `www` at the DNS provider instead of adding it here.
+6. **Environment variables** (Coolify lists them from the compose file):
+
+   | Variable | Production value |
+   | --- | --- |
+   | `APP_URL` | `https://holdoutclub.com` |
+   | `RESEND_API_KEY` | the key from step 2 |
+   | `MAIL_FROM` | `Holdout Club <noreply@holdoutclub.com>` |
+   | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | the pair from step 3 |
+   | `VAPID_SUBJECT` | `mailto:` an address that's read |
+   | `APP_TZ` | leave unset for `America/New_York` |
+
+7. **Deploy**, then check: `curl -fsS https://holdoutclub.com/healthz`.
+
+Run one container only: the notification scheduler lives in the web process, so a second copy would send every start and end notification twice.
 
 HTTPS matters: browsers only install a PWA and run the service worker over HTTPS, which Coolify's proxy handles.
+
+**Backups:** the whole database is `holdout-club.db` in the `holdout-club-data` volume. Production's is dumped nightly by the SQLite backup in `neuroticsasquat-ch/ops` (`backups/sqlite.md`), which finds it by the volume's Coolify name. If the Coolify resource is ever deleted and recreated, the volume gets a new name: update the backup's env file to match.
 
 ## CI
 
