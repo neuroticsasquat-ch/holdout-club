@@ -64,6 +64,28 @@ CREATE TABLE IF NOT EXISTS challenges (
     start_notified INTEGER NOT NULL DEFAULT 0,
     end_notified INTEGER NOT NULL DEFAULT 0
 );
+-- Yearly challenges (see yearly.py): who removed which, results by person and year, and which
+-- start and end notifications have gone out.
+CREATE TABLE IF NOT EXISTS yearly_optouts (
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    key TEXT NOT NULL,
+    PRIMARY KEY (user_id, key)
+);
+CREATE TABLE IF NOT EXISTS yearly_outs (
+    subject TEXT NOT NULL,
+    key TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    date TEXT NOT NULL,
+    note TEXT NOT NULL DEFAULT '',
+    marked_by TEXT REFERENCES users(id) ON DELETE SET NULL,
+    PRIMARY KEY (subject, key, year)
+);
+CREATE TABLE IF NOT EXISTS yearly_notified (
+    key TEXT NOT NULL,
+    year INTEGER NOT NULL,
+    kind TEXT NOT NULL,
+    PRIMARY KEY (key, year, kind)
+);
 -- A browser or phone that turned notifications on.
 CREATE TABLE IF NOT EXISTS push_subscriptions (
     endpoint TEXT PRIMARY KEY,

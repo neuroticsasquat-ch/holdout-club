@@ -123,24 +123,59 @@ function resetView(token) {
   };
 }
 
-/* ---------- home: my groups ---------- */
+/* ---------- home: my challenges and groups ---------- */
+function status(c) { const t = today(); if (t < c.start) return 'upcoming'; if (t > c.end) return 'over'; return 'live'; }
+function progress(c) {
+  const st = status(c), len = dayDiff(c.start, c.end) + 1;
+  const done = st === 'over' ? len : st === 'upcoming' ? 0 : Math.min(len, dayDiff(c.start, today()) + 1);
+  return { st, len, done, label: st === 'live' ? `Day ${done} of ${len}` : st === 'over' ? 'Finished' : `Starts ${fmt(c.start)}` };
+}
+function outPill(o, st) {
+  if (o) return `<span class="pill out">Out ${fmt(o.date)}</span>`;
+  return st === 'over' ? '<span class="pill win">Survived 🏆</span>' : '<span class="pill in">Still in</span>';
+}
+function myChallenges() {
+  const mine = ME.yearly.filter(y => y.enrolled), removed = ME.yearly.filter(y => !y.enrolled);
+  let h = `<div class="card"><h3>Your ${esc(String(ME.yearly[0].year))} challenges</h3><div class="sub">These restart every Black Friday and run through Dec 24.</div>`;
+  if (!mine.length) h += '<div class="empty">You’ve removed all of the yearly challenges.</div>';
+  for (const y of mine) {
+    const { st, label } = progress(y);
+    let btn = '';
+    if (y.out) btn = `<button class="btn small" data-act="myUndo" data-k="${y.key}">Undo</button>`;
+    else if (st === 'live') btn = `<button class="btn small danger" data-act="myOut" data-k="${y.key}">I heard it</button>`;
+    h += `<div class="row"><div class="name"><strong>${esc(y.name)}</strong><div class="note">${esc(y.thing)} · ${label}</div>${y.out && y.out.note ? `<div class="note">${esc(y.out.note)}</div>` : ''}</div>${outPill(y.out, st)}${btn}</div>`;
+  }
+  h += '</div>';
+  // Quiet links: removing lives under its own small link, adding back only shows when something's been removed.
+  h += `<p class="note" style="margin:-4px 2px 12px">${mine.length ? '<button class="linkbtn" data-act="myManage">Remove a challenge</button>' : ''}${mine.length && removed.length ? ' · ' : ''}${removed.length ? `<button class="linkbtn" data-act="myManage">Add back ${removed.length === 1 ? esc(removed[0].name) : removed.length + ' challenges'}</button>` : ''}</p>`;
+  return h;
+}
 function home() {
   header('');
   $('#tabs').innerHTML = '';
-  let h = '<div class="card"><h3>Your groups</h3>';
-  if (!ME.groups.length) h += '<div class="empty">You’re not in any groups yet. Start one below, or open a join link someone sent you.</div>';
+  let h = pushCard() + myChallenges() + '<div class="card"><h3>Your groups</h3>';
+  if (!ME.groups.length) h += '<div class="empty">Play along with family or friends. Start a group below, or open a join link someone sent you.</div>';
   for (const g of ME.groups) h += `<div class="row"><div class="name"><strong>${esc(g.name)}</strong><div class="note">${g.role === 'owner' ? 'Owner' : 'Member'}</div></div><a class="btn small" href="/g/${encodeURIComponent(g.id)}">Open</a></div>`;
-  h += `</div><div class="card"><h3>Start a group</h3><div class="sub">You’ll get a join link to send to your people.</div>
+  h += `</div><div class="card"><h3>Start a group</h3><div class="sub">Your yearly challenges come along automatically. You’ll get a join link to send to your people.</div>
     <form id="newGroup"><label>Group name</label><input name="name" required maxlength="80" placeholder="The Boone family">
-    <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" name="xmas" checked style="width:auto"> Start with the four Christmas song challenges</label>
     <div class="actions" style="justify-content:flex-start"><button class="btn primary">Create group</button></div></form></div>`;
   $('#view').innerHTML = h;
   $('#newGroup').onsubmit = async e => {
     e.preventDefault();
-    const fd = new FormData(e.target);
-    try { const s = await api('POST', '/groups', { name: fd.get('name').trim(), template: fd.get('xmas') ? 'xmas' : null }); go('/g/' + s.id); }
+    try { const s = await api('POST', '/groups', { name: new FormData(e.target).get('name').trim() }); go('/g/' + s.id); }
     catch (err) { alert(err.message); }
   };
+}
+async function reloadMe() { ME = await api('GET', '/me'); if (!S) home(); }
+function manageYearly() {
+  ask(`<h3 style="margin-top:0">Yearly challenges</h3><div class="sub">Untick any you don’t want to play. You can add them back here any time.</div>
+    ${ME.yearly.map(y => `<label style="display:flex;gap:10px;align-items:center;color:var(--ink);margin:12px 0"><input type="checkbox" name="${y.key}" ${y.enrolled ? 'checked' : ''} style="width:auto"> ${esc(y.name)}</label>`).join('')}`,
+    async fd => {
+      try {
+        for (const y of ME.yearly) { const want = !!fd.get(y.key); if (want !== y.enrolled) await api('PUT', '/yearly/' + y.key, { enrolled: want }); }
+        await reloadMe(); if (S) load(await api('GET', `/groups/${S.id}`));
+      } catch (e) { alert(e.message); }
+    });
 }
 
 /* ---------- join ---------- */
@@ -157,9 +192,19 @@ async function joinView(code) {
 }
 
 /* ---------- group ---------- */
+// Every challenge in a group, custom or yearly, as one shape: players keyed by "subject"
+// ("u:<user id>" for accounts, "p:<player id>" for players without one), so the same person
+// lines up across both kinds on the leaderboard.
 function load(state) {
-  S = state; outs = {};
+  S = state;
+  const outs = {};
   for (const o of S.outs) (outs[o.challenge_id] = outs[o.challenge_id] || {})[o.person_id] = o;
+  const custom = S.challenges.map(c => ({
+    kind: 'c', id: 'c-' + c.id, cid: c.id, name: c.name, thing: c.thing, start: c.start, end: c.end, season: c.season,
+    players: S.people.map(p => ({ subject: p.user_id ? 'u:' + p.user_id : 'p:' + p.id, pid: p.id, name: p.name, mine: p.user_id === S.me, out: (outs[c.id] || {})[p.id] || null })),
+  }));
+  const yearly = S.yearly.map(y => ({ ...y, kind: 'y', id: `y-${y.key}-${y.year}` }));
+  S.instances = [...yearly, ...custom];
   render();
 }
 async function act(method, url, body) {
@@ -172,10 +217,8 @@ async function refresh() {
 function setNote(msg) { $('#syncNote').textContent = msg; }
 
 const isOwner = () => S.role === 'owner';
-function seasons() { const s = [...new Set(S.challenges.map(c => c.season))].sort().reverse(); return s.length ? s : [String(new Date().getFullYear())]; }
-function status(c) { const t = today(); if (t < c.start) return 'upcoming'; if (t > c.end) return 'over'; return 'live'; }
-const outOf = (c, p) => (outs[c.id] || {})[p.id];
-const survivors = c => S.people.filter(p => !outOf(c, p));
+function seasons() { const s = [...new Set(S.instances.map(c => c.season))].sort().reverse(); return s.length ? s : [String(new Date().getFullYear())]; }
+const survivors = c => c.players.filter(p => !p.out);
 
 function render() {
   header(S.name);
@@ -188,22 +231,20 @@ function render() {
 }
 
 function season(s) {
-  const list = S.challenges.filter(c => c.season === s).sort((a, b) => a.start.localeCompare(b.start) || a.name.localeCompare(b.name));
+  const list = S.instances.filter(c => c.season === s).sort((a, b) => a.start.localeCompare(b.start) || (a.kind === b.kind ? 0 : a.kind === 'y' ? -1 : 1) || a.name.localeCompare(b.name));
   let h = pushCard();
   if (!list.length) h += '<div class="card empty">No challenges this season yet.</div>';
   for (const c of list) {
-    const st = status(c), len = dayDiff(c.start, c.end) + 1;
-    const done = st === 'over' ? len : st === 'upcoming' ? 0 : Math.min(len, dayDiff(c.start, today()) + 1);
-    const lbl = st === 'live' ? `Day ${done} of ${len}` : st === 'over' ? 'Finished' : `Starts ${fmt(c.start)}`;
-    h += `<div class="card"><div class="meta"><div><h3>${esc(c.name)}</h3><div class="sub">${c.thing ? esc(c.thing) + ' · ' : ''}${fmt(c.start)} to ${fmt(c.end)}</div></div>
-      <div class="sub" style="text-align:right">${lbl}<br>${S.people.length ? survivors(c).length + ' still in' : ''}</div></div>
+    const { st, len, done, label } = progress(c);
+    h += `<div class="card"><div class="meta"><div><h3>${esc(c.name)}</h3><div class="sub">${c.thing ? esc(c.thing) + ' · ' : ''}${fmt(c.start)} to ${fmt(c.end)}${c.kind === 'y' ? ' · every year' : ''}</div></div>
+      <div class="sub" style="text-align:right">${label}<br>${c.players.length ? survivors(c).length + ' still in' : ''}</div></div>
       <div class="bar"><i style="width:${len ? done / len * 100 : 0}%"></i></div>`;
-    const ppl = [...S.people].sort((a, b) => { const oa = outOf(c, a), ob = outOf(c, b); if (!oa && ob) return -1; if (oa && !ob) return 1; if (oa && ob) return ob.date.localeCompare(oa.date); return a.name.localeCompare(b.name); });
+    const ppl = [...c.players].sort((a, b) => { if (!a.out && b.out) return -1; if (a.out && !b.out) return 1; if (a.out && b.out) return b.out.date.localeCompare(a.out.date); return a.name.localeCompare(b.name); });
     for (const p of ppl) {
-      const o = outOf(c, p), mine = p.user_id === S.me; let pill, btn = '';
-      if (o) { pill = `<span class="pill out">Out ${fmt(o.date)}</span>`; btn = `<button class="btn small" data-act="undo" data-c="${c.id}" data-p="${p.id}">Undo</button>`; }
-      else { pill = st === 'over' ? '<span class="pill win">Survived 🏆</span>' : '<span class="pill in">Still in</span>'; if (st !== 'upcoming') btn = `<button class="btn small danger" data-act="out" data-c="${c.id}" data-p="${p.id}">${mine ? 'I heard it' : 'Got them'}</button>`; }
-      h += `<div class="row"><div class="name"><strong>${esc(p.name)}</strong>${mine ? ' <span class="note">(you)</span>' : ''}${o && o.note ? `<div class="note">${esc(o.note)}</div>` : ''}</div>${pill}${btn}</div>`;
+      let btn = '';
+      if (p.out) btn = `<button class="btn small" data-act="undo" data-i="${c.id}" data-s="${esc(p.subject)}">Undo</button>`;
+      else if (st !== 'upcoming') btn = `<button class="btn small danger" data-act="out" data-i="${c.id}" data-s="${esc(p.subject)}">${p.mine ? 'I heard it' : 'Got them'}</button>`;
+      h += `<div class="row"><div class="name"><strong>${esc(p.name)}</strong>${p.mine ? ' <span class="note">(you)</span>' : ''}${p.out && p.out.note ? `<div class="note">${esc(p.out.note)}</div>` : ''}</div>${outPill(p.out, st)}${btn}</div>`;
     }
     h += '</div>';
   }
@@ -212,19 +253,27 @@ function season(s) {
 }
 
 function allTime() {
-  const over = S.challenges.filter(c => status(c) === 'over');
-  const rows = S.people.map(p => {
-    let wins = 0, days = 0;
-    for (const c of over) { const o = outOf(c, p); if (!o) wins++; days += o ? Math.max(0, dayDiff(c.start, o.date)) : dayDiff(c.start, c.end) + 1; }
-    return { p, wins, played: over.length, days };
-  }).sort((a, b) => b.wins - a.wins || b.days - a.days);
-  let h = `<div class="card"><h3>Leaderboard</h3><div class="sub">Counts finished challenges only. Ties go to whoever lasted more total days.</div>
-  <table><thead><tr><th>Name</th><th class="n">Survived</th><th class="n">Played</th><th class="n">Days lasted</th></tr></thead><tbody>`;
-  rows.forEach((r, i) => { h += `<tr><td>${i === 0 && r.wins ? '👑 ' : ''}${esc(r.p.name)}</td><td class="n">${r.wins}</td><td class="n">${r.played}</td><td class="n">${r.days}</td></tr>`; });
-  h += '</tbody></table></div>';
-  for (const n of [...new Set(S.challenges.map(c => c.name))]) {
+  const over = S.instances.filter(c => status(c) === 'over');
+  const board = new Map();
+  for (const c of over) for (const p of c.players) {
+    const r = board.get(p.subject) || { name: p.name, wins: 0, played: 0, days: 0 };
+    r.name = p.name; r.played++;
+    if (!p.out) r.wins++;
+    r.days += p.out ? Math.max(0, dayDiff(c.start, p.out.date)) : dayDiff(c.start, c.end) + 1;
+    board.set(p.subject, r);
+  }
+  const rows = [...board.values()].sort((a, b) => b.wins - a.wins || b.days - a.days);
+  let h = `<div class="card"><h3>Leaderboard</h3><div class="sub">Counts finished challenges only. Ties go to whoever lasted more total days.</div>`;
+  if (!rows.length) h += '<div class="empty">No finished challenges yet.</div>';
+  else {
+    h += '<table><thead><tr><th>Name</th><th class="n">Survived</th><th class="n">Played</th><th class="n">Days lasted</th></tr></thead><tbody>';
+    rows.forEach((r, i) => { h += `<tr><td>${i === 0 && r.wins ? '👑 ' : ''}${esc(r.name)}</td><td class="n">${r.wins}</td><td class="n">${r.played}</td><td class="n">${r.days}</td></tr>`; });
+    h += '</tbody></table>';
+  }
+  h += '</div>';
+  for (const n of [...new Set(S.instances.map(c => c.name))]) {
     h += `<div class="card"><h3>${esc(n)}</h3>`;
-    for (const c of S.challenges.filter(c => c.name === n).sort((a, b) => b.season.localeCompare(a.season))) {
+    for (const c of S.instances.filter(c => c.name === n).sort((a, b) => b.season.localeCompare(a.season))) {
       const st = status(c), sv = survivors(c).map(p => p.name);
       h += `<div class="row"><div class="name">${esc(c.season)}</div><div class="sub" style="text-align:right">${st === 'over' ? (sv.length ? 'Survived: ' + esc(sv.join(', ')) : 'Nobody made it') : st === 'live' ? 'In progress' : 'Not started'}</div></div>`;
     }
@@ -304,6 +353,12 @@ function ask(html, onOk, okLabel = 'Save') {
   dlg.returnValue = ''; dlg.showModal();
   const f = form.querySelector('input:not([type=checkbox]),textarea'); if (f) f.focus();
 }
+function outDialog(name, c, onOk) {
+  ask(`<h3 style="margin-top:0">${name === 'You' ? 'You heard it' : esc(name) + ' is out'}</h3><div class="sub">${esc(c.name)}</div>
+    <label>When</label><input type="date" name="date" value="${today() < c.end ? today() : esc(c.end)}" min="${esc(c.start)}" max="${esc(c.end)}" required>
+    <label>Where (optional)</label><input name="note" maxlength="200" placeholder="Grocery store, car radio…">`,
+    fd => onOk({ date: fd.get('date'), note: fd.get('note').trim() }), 'Mark out');
+}
 // The day after the fourth Thursday in November, as YYYY-MM-DD.
 function blackFriday(y) {
   const nov1 = new Date(y, 10, 1).getDay(); // 0 = Sunday
@@ -349,15 +404,24 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act;
   if (a === 'account') return accountDialog();
+  if (a === 'myManage') return manageYearly();
+  if (a === 'myOut' || a === 'myUndo') {
+    const y = ME.yearly.find(x => x.key === b.dataset.k), url = `/yearly/${y.key}/${y.year}/outs/${encodeURIComponent(y.subject)}`;
+    if (a === 'myUndo') { api('DELETE', url).then(reloadMe, err => alert(err.message)); return; }
+    return outDialog('You', y, body => api('PUT', url, body).then(reloadMe, err => alert(err.message)));
+  }
   if (a === 'pushOn') { enablePush().then(() => S && render(), err => alert(err.message || 'Couldn’t turn on notifications.')); return; }
   if (a === 'pushHide') { pushHidden = true; localStorage.setItem('survive-push-hidden', '1'); if (S) render(); return; }
   if (!S) return;
   const c = S.challenges.find(x => x.id === b.dataset.c), p = S.people.find(x => x.id === b.dataset.p), m = S.members.find(x => x.id === b.dataset.u);
-  if (a === 'out') ask(`<h3 style="margin-top:0">${esc(p.name)} is out</h3><div class="sub">${esc(c.name)}</div>
-    <label>When</label><input type="date" name="date" value="${today() < c.end ? today() : esc(c.end)}" min="${esc(c.start)}" max="${esc(c.end)}" required>
-    <label>Where (optional)</label><input name="note" maxlength="200" placeholder="Grocery store, car radio…">`,
-    fd => act('PUT', `/challenges/${c.id}/outs/${p.id}`, { date: fd.get('date'), note: fd.get('note').trim() }), 'Mark out');
-  if (a === 'undo') act('DELETE', `/challenges/${c.id}/outs/${p.id}`);
+  if (a === 'out' || a === 'undo') {
+    const inst = S.instances.find(x => x.id === b.dataset.i), pl = inst && inst.players.find(x => x.subject === b.dataset.s);
+    if (!pl) return;
+    const url = inst.kind === 'y' ? `/yearly/${inst.key}/${inst.year}/outs/${encodeURIComponent(pl.subject)}` : `/groups/${S.id}/challenges/${inst.cid}/outs/${pl.pid}`;
+    const send = async (method, body) => { try { await api(method, url, body); load(await api('GET', `/groups/${S.id}`)); } catch (err) { alert(err.message); } };
+    if (a === 'undo') return send('DELETE');
+    return outDialog(pl.name, inst, body => send('PUT', body));
+  }
   if (a === 'addPerson') ask('<h3 style="margin-top:0">Add player</h3><div class="sub">For someone without an account. People who join with the link are added for you.</div><label>Name</label><input name="name" required maxlength="60">', fd => act('POST', '/people', { name: fd.get('name').trim() }), 'Add');
   if (a === 'renamePerson') ask(`<h3 style="margin-top:0">Rename</h3><label>Name</label><input name="name" required maxlength="60" value="${esc(p.name)}">`, fd => act('PATCH', `/people/${p.id}`, { name: fd.get('name').trim() }));
   if (a === 'delPerson' && confirm(`Remove ${p.name} and all their scores?`)) act('DELETE', `/people/${p.id}`);

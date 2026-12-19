@@ -9,7 +9,8 @@ stretch of days. Whoever runs into the thing is out; whoever lasts to the end su
 - **Groups:** anyone signed in can start a group and becomes its owner. The owner shares a join link (`/join/<code>`); anyone who opens it makes an account (or signs in) and joins as a member. Owners can make a new link, which kills the old one.
 - **Roles:** members keep score, add players and add or edit challenges. Owners can also rename or delete the group, remove players, members and challenges, and make other members owners. A group always keeps at least one owner.
 - **Players:** everyone who joins is a player. You can also add players without accounts, like kids.
-- **Challenges:** a name, the thing to avoid, a start and end date, and a season label. A new group can start with the four Christmas song challenges (Little Drummer Boy, Wham!, Mariah Carey, Darlene Love), from 12:01am on Black Friday through 11:59pm on Dec 24. Copying a season forward keeps a Black Friday start on next year's Black Friday.
+- **Yearly challenges:** every account starts in the four Christmas song challenges (Little Drummer Boy, Wham!, Mariah Carey, Darlene Love). They run from 12:01am on Black Friday through 11:59pm on Dec 24 and restart on their own every year, no group needed. Anyone can remove one, and add it back later, from small links under "Your challenges". A person's result is theirs, so being out of Whamageddon shows in every group they're in. Players without accounts take part through their group. The catalog lives in `app/yearly.py`.
+- **Group challenges:** groups can add their own challenges with any name, thing to avoid, dates and season label. Copying a season forward moves the dates a year, keeping a Black Friday start on next year's Black Friday.
 - **Scoring:** mark someone out with a date and an optional note. The all-time tab ranks people by challenges survived, with total days lasted as the tiebreaker.
 - **Seasons:** copy last season's challenges forward a year with one button.
 - **Notifications:** web push to every device a member turned notifications on for: when someone in the group is out (not sent to whoever marked it), when a challenge starts, and when it ends, with who survived. Start and end are checked every 5 minutes in `APP_TZ`, so a challenge starts at 12:01am on its first day and its results go out just after midnight following its last day. On iPhone and iPad, notifications only work after adding the app to the Home Screen (iOS 16.4 or later).
@@ -78,7 +79,7 @@ Writes must send `Content-Type: application/json`; with `SameSite=Lax` cookies t
 | POST | `/api/auth/login` / `/api/auth/logout` | |
 | GET / PATCH | `/api/me` | profile and group list |
 | POST | `/api/me/password` | `{current, new}`; signs out other devices |
-| POST | `/api/groups` | `{name, template?: "xmas"}` |
+| POST | `/api/groups` | `{name}` |
 | GET / PATCH / DELETE | `/api/groups/{id}` | state, rename (owner), delete (owner) |
 | GET | `/api/groups/{id}/version` | change counter for polling |
 | POST | `/api/groups/{id}/invite` | new join link (owner) |
@@ -89,6 +90,8 @@ Writes must send `Content-Type: application/json`; with `SameSite=Lax` cookies t
 | POST / PUT / DELETE | `/api/groups/{id}/challenges[/{cid}]` | |
 | POST | `/api/groups/{id}/seasons/{season}/copy` | `{name}` of the new season |
 | PUT / DELETE | `/api/groups/{id}/challenges/{cid}/outs/{pid}` | `{date, note}`; a new out notifies the group |
+| PUT | `/api/yearly/{key}` | `{enrolled}`; remove a yearly challenge or add it back |
+| PUT / DELETE | `/api/yearly/{key}/{year}/outs/{subject}` | `{date, note}`; subject is `u:<user id>` or `p:<player id>` |
 | GET | `/api/push/key` | VAPID public key |
 | POST | `/api/push/subscriptions` | a `PushSubscription.toJSON()` |
 | POST | `/api/push/unsubscribe` | `{endpoint}` |

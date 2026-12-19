@@ -99,9 +99,10 @@ def test_group_invite_and_roles(make_client):
     signup(jeanne, "j@example.com", "Jeanne")
     signup(stranger, "s@example.com", "Stranger")
 
-    g = tom.post("/api/groups", json={"name": "Boones", "template": "xmas"}).json()
+    g = tom.post("/api/groups", json={"name": "Boones"}).json()
     gid, code = g["id"], g["invite_code"]
-    assert g["role"] == "owner" and len(g["challenges"]) == 4
+    assert g["role"] == "owner"
+    tom.post(f"/api/groups/{gid}/challenges", json={"name": "Custom", "start": "2026-12-01", "end": "2026-12-24", "season": "2026"})
     assert [p["name"] for p in g["people"]] == ["Tom"]
 
     # Outsiders can't see the group.
@@ -117,7 +118,7 @@ def test_group_invite_and_roles(make_client):
     # Members can't do owner things.
     assert jeanne.patch(f"/api/groups/{gid}", json={"name": "Mine"}).status_code == 403
     assert jeanne.post(f"/api/groups/{gid}/invite", json={}).status_code == 403
-    cid = s["challenges"][0]["id"]
+    cid = jeanne.get(f"/api/groups/{gid}").json()["challenges"][0]["id"]
     assert jeanne.delete(f"/api/groups/{gid}/challenges/{cid}").status_code == 403
 
     # Resetting the invite kills the old link.
@@ -268,22 +269,148 @@ def test_resend_failure_rolls_back_signup(make_client, monkeypatch):
     assert c.post("/api/auth/signup", json={"email": "z@example.com", "name": "Z", "password": "longenough"}).status_code == 202
 
 
-def test_xmas_template_runs_black_friday_to_christmas_eve(make_client):
+def test_black_friday():
     from datetime import date
 
-    from app.main import black_friday
+    from app.yearly import black_friday, window
 
+    assert black_friday(2025) == date(2025, 11, 28)
     assert black_friday(2026) == date(2026, 11, 27)
     assert black_friday(2028) == date(2028, 11, 24)
+    assert window(2026) == ("2026-11-27", "2026-12-24")
+
+
+def test_copy_season_keeps_black_friday(make_client):
     c = make_client()
     signup(c, "t@example.com")
-    g = c.post("/api/groups", json={"name": "Fam", "template": "xmas"}).json()
-    y = date.today().year
-    assert {(x["start"], x["end"]) for x in g["challenges"]} == {(black_friday(y).isoformat(), f"{y}-12-24")}
-    # Copying to next season moves the start to next year's Black Friday, not the same calendar date.
-    s = c.post(f"/api/groups/{g['id']}/seasons/{y}/copy", json={"name": str(y + 1)}).json()
-    nxt = [x for x in s["challenges"] if x["season"] == str(y + 1)]
-    assert {x["start"] for x in nxt} == {black_friday(y + 1).isoformat()}
+    g = c.post("/api/groups", json={"name": "Fam"}).json()
+    c.post(f"/api/groups/{g['id']}/challenges", json={"name": "X", "start": "2026-11-27", "end": "2026-12-24", "season": "2026"})
+    s = c.post(f"/api/groups/{g['id']}/seasons/2026/copy", json={"name": "2027"}).json()
+    assert [x["start"] for x in s["challenges"] if x["season"] == "2027"] == ["2027-11-26"]
+
+
+@pytest.fixture()
+def in_season(monkeypatch):
+    """Pretend today is Dec 10, 2026, in the middle of the Christmas challenges."""
+    from datetime import date
+
+    import app.yearly as yearly
+
+    monkeypatch.setattr(yearly, "today", lambda: date(2026, 12, 10))
+    return yearly
+
+
+def test_new_accounts_get_the_four_yearly_challenges(make_client, in_season):
+    c = make_client()
+    me = signup(c, "t@example.com", "Tom")
+    assert [y["key"] for y in me["yearly"]] == ["ldb", "wham", "mariah", "darlene"]
+    assert all(y["enrolled"] and y["out"] is None for y in me["yearly"])
+    assert {(y["start"], y["end"], y["year"]) for y in me["yearly"]} == {("2026-11-27", "2026-12-24", 2026)}
+
+
+def test_yearly_out_without_a_group(make_client, in_season):
+    c = make_client()
+    me = signup(c, "t@example.com", "Tom")
+    subj = f"u:{me['id']}"
+    assert c.put(f"/api/yearly/wham/2026/outs/{subj}", json={"date": "2026-12-03", "note": "Target"}).status_code == 200
+    wham = next(y for y in c.get("/api/me").json()["yearly"] if y["key"] == "wham")
+    assert wham["out"] == {"date": "2026-12-03", "note": "Target"}
+    assert c.put(f"/api/yearly/wham/2026/outs/{subj}", json={"date": "2026-11-20"}).status_code == 422
+    assert c.delete(f"/api/yearly/wham/2026/outs/{subj}").status_code == 200
+    assert next(y for y in c.get("/api/me").json()["yearly"] if y["key"] == "wham")["out"] is None
+    assert c.put("/api/yearly/nope/2026/outs/x", json={"date": "2026-12-03"}).status_code == 404
+
+
+def test_opt_out_and_back_in(make_client, in_season):
+    c = make_client()
+    me = signup(c, "t@example.com", "Tom")
+    r = c.put("/api/yearly/ldb", json={"enrolled": False}).json()
+    assert next(y for y in r["yearly"] if y["key"] == "ldb")["enrolled"] is False
+    g = c.post("/api/groups", json={"name": "Fam"}).json()
+    assert "ldb" not in {y["key"] for y in g["yearly"]}
+    assert c.put(f"/api/yearly/ldb/2026/outs/u:{me['id']}", json={"date": "2026-12-03"}).status_code == 409
+    # The opt-out lasts into future years until they add it back.
+    in_season.today = lambda: __import__("datetime").date(2027, 12, 1)
+    assert next(y for y in c.get("/api/me").json()["yearly"] if y["key"] == "ldb")["enrolled"] is False
+    c.put("/api/yearly/ldb", json={"enrolled": True})
+    assert next(y for y in c.get("/api/me").json()["yearly"] if y["key"] == "ldb")["enrolled"] is True
+
+
+def test_yearly_results_are_shared_across_groups(make_client, in_season):
+    import app.push as push
+
+    tom, jeanne, kid_owner = make_client(), make_client(), make_client()
+    tid = signup(tom, "t@example.com", "Tom")["id"]
+    jid = signup(jeanne, "j@example.com", "Jeanne")["id"]
+    signup(kid_owner, "k@example.com", "Stranger")
+    fam = tom.post("/api/groups", json={"name": "Fam"}).json()
+    work = tom.post("/api/groups", json={"name": "Work"}).json()
+    jeanne.post(f"/api/invites/{fam['invite_code']}/join", json={})
+    fam = tom.post(f"/api/groups/{fam['id']}/people", json={"name": "Kiddo"}).json()
+    kid = next(p for p in fam["people"] if p["name"] == "Kiddo")
+    subscribe(jeanne, 1)
+
+    # Jeanne marks Tom out; it shows in both of Tom's groups.
+    assert jeanne.put(f"/api/yearly/mariah/2026/outs/u:{tid}", json={"date": "2026-12-05"}).status_code == 200
+    for gid in (fam["id"], work["id"]):
+        inst = next(y for y in tom.get(f"/api/groups/{gid}").json()["yearly"] if y["key"] == "mariah" and y["year"] == 2026)
+        assert next(p for p in inst["players"] if p["subject"] == f"u:{tid}")["out"]["date"] == "2026-12-05"
+    # Kids without accounts play the yearly challenges through their group.
+    inst = next(y for y in fam["yearly"] if y["key"] == "mariah")
+    assert any(p["subject"] == f"p:{kid['id']}" for p in inst["players"])
+    assert tom.put(f"/api/yearly/mariah/2026/outs/p:{kid['id']}", json={"date": "2026-12-06"}).status_code == 200
+    # Jeanne made the first mark, so she only hears about the second one.
+    assert {n["title"] for n in push.SENT} == {"Kiddo is out of Mariah Challenge"}
+    # People who share no group can't mark each other.
+    assert kid_owner.put(f"/api/yearly/mariah/2026/outs/u:{tid}", json={"date": "2026-12-05"}).status_code == 404
+    assert kid_owner.put(f"/api/yearly/mariah/2026/outs/p:{kid['id']}", json={"date": "2026-12-05"}).status_code == 404
+
+
+def test_yearly_start_and_end_notifications(make_client, monkeypatch):
+    from datetime import date, datetime
+
+    import app.push as push
+    import app.yearly as yearly
+
+    monkeypatch.setattr(yearly, "today", lambda: date(2026, 11, 1))
+    tom, jeanne, solo = make_client(), make_client(), make_client()
+    tid = signup(tom, "t@example.com", "Tom")["id"]
+    signup(jeanne, "j@example.com", "Jeanne")
+    signup(solo, "s@example.com", "Solo")
+    g = tom.post("/api/groups", json={"name": "Fam"}).json()
+    jeanne.post(f"/api/invites/{g['invite_code']}/join", json={})
+    solo.put("/api/yearly/darlene", json={"enrolled": False})
+    for i, c in enumerate((tom, jeanne, solo)):
+        subscribe(c, i)
+    tz = push.app_tz()
+
+    yearly.run_schedule(datetime(2026, 11, 27, 0, 5, tzinfo=tz))
+    starts = [n for n in push.SENT if n["title"] == "Darlene Challenge has started"]
+    assert len(starts) == 2  # Solo removed it
+    assert len([n for n in push.SENT if n["title"].endswith("has started")]) == 3 * 4 - 1
+    push.SENT.clear()
+    yearly.run_schedule(datetime(2026, 11, 27, 9, 0, tzinfo=tz))
+    assert push.SENT == []
+
+    monkeypatch.setattr(yearly, "today", lambda: date(2026, 12, 10))
+    tom.put(f"/api/yearly/wham/2026/outs/u:{tid}", json={"date": "2026-12-02"})
+    push.SENT.clear()
+    yearly.run_schedule(datetime(2026, 12, 25, 0, 3, tzinfo=tz))
+    wham = [n for n in push.SENT if n["title"] == "Whamageddon is over"]
+    assert sorted(n["body"] for n in wham) == ["Jeanne is the only survivor!", "Jeanne is the only survivor!", "You made it! 🏆"]
+
+
+def test_late_first_deploy_does_not_announce_old_starts(make_client, monkeypatch):
+    from datetime import datetime
+
+    import app.push as push
+    import app.yearly as yearly
+
+    c = make_client()
+    signup(c, "t@example.com")
+    subscribe(c, 0)
+    yearly.run_schedule(datetime(2026, 12, 19, 15, 0, tzinfo=push.app_tz()))
+    assert push.SENT == []
 
 
 def subscribe(c, n):

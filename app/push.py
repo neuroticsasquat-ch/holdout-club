@@ -62,11 +62,21 @@ def _deliver(sub: sqlite3.Row, payload: dict) -> bool:
 def notify_group(gid: str, title: str, body: str, url: str, exclude_user: str | None = None, tag: str | None = None) -> None:
     """Notify every member of a group on every device they turned notifications on for."""
     with connect() as db:
-        subs = db.execute(
-            "SELECT s.* FROM push_subscriptions s JOIN memberships m ON m.user_id = s.user_id "
-            "WHERE m.group_id = ? AND (? IS NULL OR s.user_id != ?)",
-            (gid, exclude_user, exclude_user),
-        ).fetchall()
+        users = [r["user_id"] for r in db.execute("SELECT user_id FROM memberships WHERE group_id = ?", (gid,))]
+    notify_users([u for u in users if u != exclude_user], title, body, url, tag=tag)
+
+
+def notify_users(user_ids: list[str], title: str, body: str, url: str, tag: str | None = None) -> None:
+    """Notify these people on every device they turned notifications on for."""
+    if not user_ids:
+        return
+    with connect() as db:
+        subs = []
+        for i in range(0, len(user_ids), 500):
+            chunk = user_ids[i:i + 500]
+            subs += db.execute(
+                f"SELECT * FROM push_subscriptions WHERE user_id IN ({','.join('?' * len(chunk))})", chunk
+            ).fetchall()
     payload = {"title": title, "body": body, "url": url, "tag": tag or url}
     dead = [s["endpoint"] for s in subs if not _deliver(s, payload)]
     if dead:
@@ -85,12 +95,17 @@ def _names(items: list[str]) -> str:
 def results_text(db: sqlite3.Connection, cid: str, gid: str) -> str:
     people = db.execute("SELECT id, name FROM people WHERE group_id = ? ORDER BY created_at", (gid,)).fetchall()
     out = {r["person_id"]: r["date"] for r in db.execute("SELECT person_id, date FROM outs WHERE challenge_id = ?", (cid,))}
-    survivors = [p["name"] for p in people if p["id"] not in out]
-    if not people:
+    return results_from([(p["name"], out.get(p["id"])) for p in people])
+
+
+def results_from(players: list[tuple[str, str | None]]) -> str:
+    """players: (name, date they went out, or None if they survived)."""
+    survivors = [n for n, d in players if d is None]
+    if not players:
         return "It's over."
     if not survivors:
-        last = max(out.values())
-        lasted = [p["name"] for p in people if out.get(p["id"]) == last]
+        last = max(d for _, d in players)
+        lasted = [n for n, d in players if d == last]
         return f"Nobody made it. {_names(lasted)} lasted longest."
     if len(survivors) == 1:
         return f"{survivors[0]} is the only survivor!"

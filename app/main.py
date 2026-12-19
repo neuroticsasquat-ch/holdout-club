@@ -19,24 +19,12 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import auth, mail, push
+from . import auth, mail, push, yearly
+from .yearly import black_friday
 from .db import connect, init_db
 
 STATIC_DIR = Path(__file__).parent / "static"
 
-XMAS_TEMPLATE = [
-    ("Little Drummer Boy Challenge", "Any version of “The Little Drummer Boy”"),
-    ("Whamageddon", "Wham!, “Last Christmas” (original only)"),
-    ("Mariah Challenge", "Mariah Carey, “All I Want for Christmas Is You”"),
-    ("Darlene Challenge", "Darlene Love, “Christmas (Baby Please Come Home)”"),
-]
-
-
-def black_friday(year: int) -> date:
-    """The day after the fourth Thursday in November."""
-    nov1 = date(year, 11, 1)
-    first_thursday = 1 + (3 - nov1.weekday()) % 7
-    return date(year, 11, first_thursday + 21 + 1)
 
 
 def notified_flags(start: str, end: str) -> tuple[int, int]:
@@ -109,7 +97,6 @@ class PasswordIn(BaseModel):
 
 class GroupIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
-    template: str | None = Field(default=None, description="'xmas' seeds the four Christmas songs")
 
 
 class NameIn(BaseModel):
@@ -208,6 +195,7 @@ def state(db: sqlite3.Connection, gid: str, uid: str) -> dict:
         "people": [dict(p) for p in people],
         "challenges": [dict(c) for c in challenges],
         "outs": [dict(o) for o in outs],
+        "yearly": yearly.group_yearly(db, gid, uid),
     }
 
 
@@ -238,6 +226,7 @@ async def schedule_loop() -> None:
     while True:
         try:
             await run_in_threadpool(push.run_schedule)
+            await run_in_threadpool(yearly.run_schedule)
         except Exception:
             log.exception("Scheduled notifications failed")
         await asyncio.sleep(300)
@@ -256,6 +245,7 @@ async def lifespan(_: FastAPI):
 
 app = FastAPI(title="Survive the Season", lifespan=lifespan, dependencies=[Depends(auth.require_json)])
 User = Depends(auth.current_user)
+app.include_router(yearly.router)
 
 
 @app.get("/healthz")
@@ -274,7 +264,10 @@ def me_payload(db: sqlite3.Connection, user: sqlite3.Row) -> dict:
         "WHERE m.user_id = ? ORDER BY g.name COLLATE NOCASE",
         (user["id"],),
     ).fetchall()
-    return {"id": user["id"], "email": user["email"], "name": user["name"], "groups": [dict(g) for g in groups]}
+    return {
+        "id": user["id"], "email": user["email"], "name": user["name"], "groups": [dict(g) for g in groups],
+        "yearly": yearly.my_yearly(db, user["id"]),
+    }
 
 
 def safe_next(path: str | None) -> str | None:
@@ -455,10 +448,6 @@ def create_group(body: GroupIn, user=User) -> dict:
             (gid, body.name.strip(), new_invite(), time.time()),
         )
         add_member(db, gid, user, "owner")
-        if body.template == "xmas":
-            y = date.today().year
-            for name, thing in XMAS_TEMPLATE:
-                insert_challenge(db, gid, name, thing, black_friday(y).isoformat(), f"{y}-12-24", str(y))
         return state(db, gid, user["id"])
 
 
@@ -624,6 +613,7 @@ def delete_person(gid: str, pid: str, user=User) -> dict:
         require_owner(membership(db, gid, user["id"]))
         owned(db, "people", gid, pid)
         db.execute("DELETE FROM people WHERE id = ?", (pid,))
+        db.execute("DELETE FROM yearly_outs WHERE subject = ?", (f"p:{pid}",))
         bump(db, gid)
         return state(db, gid, user["id"])
 
