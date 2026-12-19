@@ -13,7 +13,7 @@ minimum_pre_commit_version: "3.5.0"
 # shell scripts, never the app, and the dev image doesn't carry them.
 #
 # The image check (CI's `image` job) is not a hook. Run
-# `docker build -t survive-the-season:ci . && bash .github/ci/smoke.sh survive-the-season:ci`
+# `docker build -t holdout-club:ci . && bash .github/ci/smoke.sh holdout-club:ci`
 # when the Dockerfile or the start-up changes.
 repos:
   - repo: local

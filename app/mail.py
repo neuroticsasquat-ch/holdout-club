@@ -13,7 +13,7 @@ import os
 import urllib.error
 import urllib.request
 
-log = logging.getLogger("survive.mail")
+log = logging.getLogger("holdout.mail")
 OUTBOX: list[dict] = []
 RESEND_URL = "https://api.resend.com/emails"
 
@@ -23,7 +23,7 @@ class MailError(Exception):
 
 
 def app_url() -> str:
-    """Public base URL used in email links, e.g. https://survive.example.com."""
+    """Public base URL used in email links, e.g. https://holdoutclub.com."""
     return os.environ.get("APP_URL", "http://localhost:8000").rstrip("/")
 
 
@@ -40,7 +40,7 @@ def send(to: str, subject: str, text: str, button: tuple[str, str] | None = None
         )
         text = f"{text}\n\n{label}: {url}"
     message = {
-        "from": os.environ.get("MAIL_FROM", "Survive the Season <onboarding@resend.dev>"),
+        "from": os.environ.get("MAIL_FROM", "Holdout Club <onboarding@resend.dev>"),
         "to": [to],
         "subject": subject,
         "text": text,
@@ -64,7 +64,7 @@ def send(to: str, subject: str, text: str, button: tuple[str, str] | None = None
         headers={
             "Authorization": f"Bearer {key}",
             "Content-Type": "application/json",
-            "User-Agent": "survive-the-season",
+            "User-Agent": "holdout-club",
         },
         method="POST",
     )

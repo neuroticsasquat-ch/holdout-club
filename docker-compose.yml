@@ -1,11 +1,11 @@
 # Local dev only. Production (Coolify) uses docker-compose.prod.yml.
 #
 # Traefik, from the shared tbc-localdev-infra stack (`task infra:up`), is the only way in:
-# https://survive.localhost. Being on https means the session cookie keeps its Secure flag
+# https://holdoutclub.localhost. Being on https means the session cookie keeps its Secure flag
 # (COOKIE_SECURE stays at its default) and the service worker and web push behave as they do in
 # production.
 services:
-  survive-backend:
+  holdout-club-backend:
     build:
       context: .
       target: dev
@@ -15,7 +15,7 @@ services:
       - /app/.venv
       - data:/data
     environment:
-      APP_URL: https://survive.localhost
+      APP_URL: https://holdoutclub.localhost
       # Unset, sign-up and reset emails go to this container's log instead of Resend, and
       # notifications are only logged. `task keys` prints a VAPID pair for .env.
       RESEND_API_KEY: ${RESEND_API_KEY:-}
@@ -25,10 +25,10 @@ services:
     labels:
       - "traefik.enable=true"
       - "traefik.docker.network=proxy"
-      - "traefik.http.routers.survive-backend.rule=Host(`survive.localhost`)"
-      - "traefik.http.routers.survive-backend.entrypoints=websecure"
-      - "traefik.http.routers.survive-backend.tls=true"
-      - "traefik.http.services.survive-backend.loadbalancer.server.port=8000"
+      - "traefik.http.routers.holdout-club-backend.rule=Host(`holdoutclub.localhost`)"
+      - "traefik.http.routers.holdout-club-backend.entrypoints=websecure"
+      - "traefik.http.routers.holdout-club-backend.tls=true"
+      - "traefik.http.services.holdout-club-backend.loadbalancer.server.port=8000"
     healthcheck:
       test:
         - CMD
@@ -43,7 +43,7 @@ services:
       - proxy
 
 volumes:
-  # The SQLite database, at /data/survive.db.
+  # The SQLite database, at /data/holdout-club.db.
   data:
 
 networks:

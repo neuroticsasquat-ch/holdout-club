@@ -7,16 +7,16 @@ services:
       - DATA_DIR=/data
       - APP_URL=${APP_URL}
       - RESEND_API_KEY=${RESEND_API_KEY}
-      - MAIL_FROM=${MAIL_FROM:-Survive the Season <onboarding@resend.dev>}
+      - MAIL_FROM=${MAIL_FROM:-Holdout Club <onboarding@resend.dev>}
       - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY}
       - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY}
       - VAPID_SUBJECT=${VAPID_SUBJECT}
       - APP_TZ=${APP_TZ:-America/New_York}
     volumes:
-      - survive-data:/data
+      - holdout-club-data:/data
     expose:
       - "8000"
     restart: unless-stopped
 
 volumes:
-  survive-data:
+  holdout-club-data:

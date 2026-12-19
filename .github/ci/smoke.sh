@@ -27,9 +27,9 @@ for _ in $(seq 30); do
       echo "::error title=smoke::GET / did not serve the app shell"
       exit 1
     fi
-    if ! docker exec "$cid" test -s /data/survive.db; then
+    if ! docker exec "$cid" test -s /data/holdout-club.db; then
       docker logs "$cid"
-      echo "::error title=smoke::the database was not created at /data/survive.db"
+      echo "::error title=smoke::the database was not created at /data/holdout-club.db"
       exit 1
     fi
     echo "smoke ok"

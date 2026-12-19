@@ -1,4 +1,4 @@
-# Survive the Season
+# Holdout Club
 
 A small PWA for keeping score on "avoid the thing" challenges with a group of people:
 Whamageddon, the Little Drummer Boy Challenge, or anything else you can avoid for a set
@@ -27,7 +27,7 @@ stretch of days. Whoever runs into the thing is out; whoever lasts to the end su
 
 Local dev runs in Docker on the shared
 [tbc-localdev-infra](https://github.com/tomboone/tbc-localdev-infra) stack, which must be
-cloned at `~/projects/tbc-localdev-infra`. Traefik serves the app at https://survive.localhost.
+cloned at `~/projects/tbc-localdev-infra`. Traefik serves the app at https://holdoutclub.localhost.
 Everything runs through [Task](https://taskfile.dev), inside the container:
 
 ```bash
@@ -48,7 +48,7 @@ the container, the same checks as CI.
 Without `RESEND_API_KEY`, emails go to the log. For web push, put a key pair from `task keys` in
 a `.env` file (see `.env.example`) and run `task up` again.
 
-The database lives in `$DATA_DIR/survive.db` (`/data`, the `data` volume, in the container).
+The database lives in `$DATA_DIR/holdout-club.db` (`/data`, the `data` volume, in the container).
 
 ## Configuration
 
@@ -56,11 +56,11 @@ The database lives in `$DATA_DIR/survive.db` (`/data`, the `data` volume, in the
 | --- | --- | --- |
 | `APP_URL` | `http://localhost:8000` | Public base URL, used in email links. Set it to your real domain. |
 | `RESEND_API_KEY` | unset | Resend API key. Without it, emails are printed to the log instead of sent. |
-| `MAIL_FROM` | `Survive the Season <onboarding@resend.dev>` | Sender. Use an address on a domain you've verified in Resend. |
+| `MAIL_FROM` | `Holdout Club <onboarding@resend.dev>` | Sender. Use an address on a domain you've verified in Resend. |
 | `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | unset | Web push keys. Make a pair with `task keys`. Without them, notifications are only logged. |
 | `VAPID_SUBJECT` | `mailto:admin@example.com` | A contact address push services can reach you at, as `mailto:you@yourdomain`. |
 | `APP_TZ` | `America/New_York` | Time zone challenge days are counted in. |
-| `DATA_DIR` | `./data` | Where `survive.db` lives. `/data` in the container. |
+| `DATA_DIR` | `./data` | Where `holdout-club.db` lives. `/data` in the container. |
 | `COOKIE_SECURE` | `1` | Set to `0` only for local HTTP development. |
 
 ## Deploy on Coolify
@@ -68,7 +68,7 @@ The database lives in `$DATA_DIR/survive.db` (`/data`, the `data` volume, in the
 1. In Coolify, add a new resource from this GitHub repo.
 2. Pick **Docker Compose** as the build pack and set the Docker Compose location to `/docker-compose.prod.yml` (`docker-compose.yml` is the local dev one), or **Dockerfile** if you'd rather manage the volume yourself.
 3. Set the domain on the `app` service, port `8000`.
-4. If you use the Dockerfile build pack, add a persistent storage volume mounted at `/data`. The compose file already declares `survive-data:/data`.
+4. If you use the Dockerfile build pack, add a persistent storage volume mounted at `/data`. The compose file already declares `holdout-club-data:/data`.
 5. Add the environment variables `APP_URL`, `RESEND_API_KEY`, `MAIL_FROM`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`. In Resend, verify the domain you send from first. Keep the VAPID keys the same between deploys, because changing them cuts off every device that turned notifications on.
 6. Deploy. Health check: `GET /healthz`.
 

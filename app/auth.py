@@ -15,7 +15,7 @@ from fastapi import HTTPException, Request, Response
 
 from .db import connect
 
-SESSION_COOKIE = "survive_session"
+SESSION_COOKIE = "holdout_session"
 SESSION_DAYS = 90
 # Scrypt parameters (about 16 MB of memory per hash).
 _N, _R, _P = 2**14, 8, 1
