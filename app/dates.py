@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import calendar
 import re
+from collections.abc import Callable
 from datetime import date, timedelta
 
 
@@ -29,7 +30,7 @@ def easter(year: int) -> date:
     g = (b - f + 1) // 3
     h = (19 * a + b - d - g + 15) % 30
     i, k = c // 4, c % 4
-    l = (32 + 2 * e + 2 * i - h - k) % 7
+    l = (32 + 2 * e + 2 * i - h - k) % 7  # noqa: E741 (the algorithm's published letter names)
     m = (a + 11 * h + 22 * l) // 451
     month = (h + l - 7 * m + 114) // 31
     day = (h + l - 7 * m + 114) % 31 + 1
@@ -39,10 +40,19 @@ def easter(year: int) -> date:
 MON, TUE, WED, THU, FRI, SAT, SUN = range(7)
 
 # key: (label, function of year). Order is the order people see in the picker.
-ANCHORS: dict[str, tuple[str, callable]] = {
-    "mlk_day": ("Martin Luther King Jr. Day (3rd Monday in January)", lambda y: nth_weekday(y, 1, MON, 3)),
-    "super_bowl": ("Super Bowl Sunday (2nd Sunday in February)", lambda y: nth_weekday(y, 2, SUN, 2)),
-    "presidents_day": ("Presidents' Day (3rd Monday in February)", lambda y: nth_weekday(y, 2, MON, 3)),
+ANCHORS: dict[str, tuple[str, Callable[[int], date]]] = {
+    "mlk_day": (
+        "Martin Luther King Jr. Day (3rd Monday in January)",
+        lambda y: nth_weekday(y, 1, MON, 3),
+    ),
+    "super_bowl": (
+        "Super Bowl Sunday (2nd Sunday in February)",
+        lambda y: nth_weekday(y, 2, SUN, 2),
+    ),
+    "presidents_day": (
+        "Presidents' Day (3rd Monday in February)",
+        lambda y: nth_weekday(y, 2, MON, 3),
+    ),
     "mardi_gras": ("Mardi Gras", lambda y: easter(y) - timedelta(days=47)),
     "ash_wednesday": ("Ash Wednesday", lambda y: easter(y) - timedelta(days=46)),
     "good_friday": ("Good Friday", lambda y: easter(y) - timedelta(days=2)),
@@ -51,7 +61,10 @@ ANCHORS: dict[str, tuple[str, callable]] = {
     "memorial_day": ("Memorial Day (last Monday in May)", lambda y: nth_weekday(y, 5, MON, -1)),
     "fathers_day": ("Father's Day (3rd Sunday in June)", lambda y: nth_weekday(y, 6, SUN, 3)),
     "labor_day": ("Labor Day (1st Monday in September)", lambda y: nth_weekday(y, 9, MON, 1)),
-    "thanksgiving": ("Thanksgiving (4th Thursday in November)", lambda y: nth_weekday(y, 11, THU, 4)),
+    "thanksgiving": (
+        "Thanksgiving (4th Thursday in November)",
+        lambda y: nth_weekday(y, 11, THU, 4),
+    ),
     "black_friday": ("Black Friday", lambda y: nth_weekday(y, 11, THU, 4) + timedelta(days=1)),
 }
 DATE_RE = re.compile(r"^date:(\d{2})-(\d{2})$")
@@ -69,7 +82,9 @@ def valid_anchor(anchor: str) -> bool:
         return False
     month, day = int(m.group(1)), int(m.group(2))
     # Feb 29 is allowed and falls back to Feb 28 in other years.
-    return 1 <= month <= 12 and 1 <= day <= (29 if month == 2 else calendar.monthrange(2001, month)[1])
+    return 1 <= month <= 12 and 1 <= day <= (
+        29 if month == 2 else calendar.monthrange(2001, month)[1]
+    )
 
 
 def resolve(anchor: str, offset: int, year: int) -> date:
@@ -86,7 +101,9 @@ def resolve(anchor: str, offset: int, year: int) -> date:
     return base + timedelta(days=offset)
 
 
-def window(start_anchor: str, start_offset: int, end_anchor: str, end_offset: int, year: int) -> tuple[date, date]:
+def window(
+    start_anchor: str, start_offset: int, end_anchor: str, end_offset: int, year: int
+) -> tuple[date, date]:
     """The start and end for the season that starts in `year`. An end that falls before the
     start (like Dec 20 to Jan 6) is taken from the next year."""
     start = resolve(start_anchor, start_offset, year)

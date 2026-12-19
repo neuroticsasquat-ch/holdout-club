@@ -4,9 +4,9 @@ from __future__ import annotations
 
 import os
 import sqlite3
+from collections.abc import Iterator
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Iterator
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS users (
@@ -53,7 +53,8 @@ CREATE TABLE IF NOT EXISTS kids (
     created_at REAL NOT NULL
 );
 -- A challenge. Built-in ones (the Christmas four) have a builtin_key and no owner.
--- Yearly challenges use the anchor and offset rules (see dates.py); one-off ones use start_date and end_date.
+-- Yearly challenges use the anchor and offset rules (see dates.py); one-off ones use
+-- start_date and end_date.
 CREATE TABLE IF NOT EXISTS challenges (
     id TEXT PRIMARY KEY,
     owner_id TEXT REFERENCES users(id) ON DELETE SET NULL,
@@ -142,7 +143,6 @@ def _migrate(db: sqlite3.Connection) -> None:
     cols = {r["name"] for r in db.execute("PRAGMA table_info(users)")}
     if "email_verified_at" not in cols:
         db.execute("ALTER TABLE users ADD COLUMN email_verified_at REAL")
-
 
 
 @contextmanager

@@ -1,20 +1,51 @@
+# Local dev only. Production (Coolify) uses docker-compose.prod.yml.
+#
+# Traefik, from the shared tbc-localdev-infra stack (`task infra:up`), is the only way in:
+# https://survive.localhost. Being on https means the session cookie keeps its Secure flag
+# (COOKIE_SECURE stays at its default) and the service worker and web push behave as they do in
+# production.
 services:
-  app:
-    build: .
-    environment:
-      - DATA_DIR=/data
-      - APP_URL=${APP_URL}
-      - RESEND_API_KEY=${RESEND_API_KEY}
-      - MAIL_FROM=${MAIL_FROM:-Survive the Season <onboarding@resend.dev>}
-      - VAPID_PUBLIC_KEY=${VAPID_PUBLIC_KEY}
-      - VAPID_PRIVATE_KEY=${VAPID_PRIVATE_KEY}
-      - VAPID_SUBJECT=${VAPID_SUBJECT}
-      - APP_TZ=${APP_TZ:-America/New_York}
+  survive-backend:
+    build:
+      context: .
+      target: dev
     volumes:
-      - survive-data:/data
-    expose:
-      - "8000"
-    restart: unless-stopped
+      - .:/app
+      # Hide any host .venv (an IDE's, built for macOS). The toolchain lives in /opt/venv.
+      - /app/.venv
+      - data:/data
+    environment:
+      APP_URL: https://survive.localhost
+      # Unset, sign-up and reset emails go to this container's log instead of Resend, and
+      # notifications are only logged. `task keys` prints a VAPID pair for .env.
+      RESEND_API_KEY: ${RESEND_API_KEY:-}
+      VAPID_PUBLIC_KEY: ${VAPID_PUBLIC_KEY:-}
+      VAPID_PRIVATE_KEY: ${VAPID_PRIVATE_KEY:-}
+    # No published port: Traefik is the only route in.
+    labels:
+      - "traefik.enable=true"
+      - "traefik.docker.network=proxy"
+      - "traefik.http.routers.survive-backend.rule=Host(`survive.localhost`)"
+      - "traefik.http.routers.survive-backend.entrypoints=websecure"
+      - "traefik.http.routers.survive-backend.tls=true"
+      - "traefik.http.services.survive-backend.loadbalancer.server.port=8000"
+    healthcheck:
+      test:
+        - CMD
+        - python
+        - -c
+        - "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/healthz', timeout=2)"
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+    networks:
+      - proxy
 
 volumes:
-  survive-data:
+  # The SQLite database, at /data/survive.db.
+  data:
+
+networks:
+  proxy:
+    external: true
