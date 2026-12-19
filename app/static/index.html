@@ -1,0 +1,31 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#1f5130">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-title" content="Survive">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/static/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/icon-192.png">
+<link rel="stylesheet" href="/static/styles.css">
+<title>Survive the Season</title>
+</head>
+<body>
+<header>
+  <div style="max-width:720px;margin:0 auto;padding:24px 16px 8px">
+    <div style="font-size:13px;letter-spacing:.08em;text-transform:uppercase;color:var(--muted)" id="groupLabel"></div>
+    <h1 style="margin:2px 0 4px;font-size:30px;line-height:1.15">Survive the Season</h1>
+    <p style="margin:0;color:var(--muted)">Pick a thing to avoid and a stretch of days. Whoever runs into it is out. Whoever makes it to the end wins.</p>
+  </div>
+</header>
+<main class="wrap">
+  <nav class="tabs" id="tabs" role="tablist"></nav>
+  <section id="view"><div class="card empty">Loading…</div></section>
+  <p class="note" style="margin-top:20px" id="syncNote"></p>
+</main>
+<dialog id="dlg"><form method="dialog" id="dlgForm"></form></dialog>
+<script src="/static/app.js"></script>
+</body>
+</html>
