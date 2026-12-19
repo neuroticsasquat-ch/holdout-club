@@ -1,0 +1,13 @@
+services:
+  app:
+    build: .
+    environment:
+      - DATA_DIR=/data
+    volumes:
+      - survive-data:/data
+    expose:
+      - "8000"
+    restart: unless-stopped
+
+volumes:
+  survive-data:
