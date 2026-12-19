@@ -1,6 +1,6 @@
 // Caches the app shell so it opens instantly and installs as a PWA.
 // API calls always go to the network, so scores are never stale.
-const CACHE = 'survive-v2';
+const CACHE = 'survive-v3';
 const SHELL = ['/', '/static/styles.css', '/static/app.js', '/static/icon.svg', '/static/icon-192.png', '/static/icon-512.png', '/manifest.webmanifest'];
 
 self.addEventListener('install', e => {
@@ -11,7 +11,8 @@ self.addEventListener('activate', e => {
 });
 self.addEventListener('fetch', e => {
   const url = new URL(e.request.url);
-  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/')) return;
+  // Skip API calls and any URL with a query (email links carry one-time tokens that must not be cached).
+  if (e.request.method !== 'GET' || url.origin !== location.origin || url.pathname.startsWith('/api/') || url.search) return;
   // Network first, falling back to cache when offline.
   e.respondWith(
     fetch(e.request).then(res => {

@@ -115,3 +115,30 @@ class RateLimiter:
 
 
 auth_limiter = RateLimiter(limit=10, window_s=300)
+# Caps how many emails one address can be sent, so the forms can't be used to spam someone.
+email_limiter = RateLimiter(limit=3, window_s=3600)
+
+
+TOKEN_LIFETIME = {"verify": 48 * 3600, "reset": 3600}
+
+
+def issue_email_token(db: sqlite3.Connection, user_id: str, purpose: str, next_path: str | None = None) -> str:
+    """Make a one-time token for an email link. Earlier unused tokens for the same purpose stop working."""
+    db.execute("DELETE FROM email_tokens WHERE user_id = ? AND purpose = ?", (user_id, purpose))
+    token = secrets.token_urlsafe(32)
+    db.execute(
+        "INSERT INTO email_tokens (token_hash, user_id, purpose, next_path, expires_at) VALUES (?, ?, ?, ?, ?)",
+        (_token_hash(token), user_id, purpose, next_path, time.time() + TOKEN_LIFETIME[purpose]),
+    )
+    return token
+
+
+def use_email_token(db: sqlite3.Connection, token: str, purpose: str) -> sqlite3.Row:
+    row = db.execute(
+        "SELECT * FROM email_tokens WHERE token_hash = ? AND purpose = ?", (_token_hash(token), purpose)
+    ).fetchone()
+    if not row or row["used_at"] or row["expires_at"] < time.time():
+        what = "confirmation" if purpose == "verify" else "reset"
+        raise HTTPException(400, f"That {what} link has expired or was already used. Ask for a new one.")
+    db.execute("UPDATE email_tokens SET used_at = ? WHERE token_hash = ?", (time.time(), row["token_hash"]))
+    return row

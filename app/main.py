@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 import sqlite3
 import time
@@ -14,7 +15,7 @@ from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-from . import auth
+from . import auth, mail
 from .db import connect, init_db
 
 STATIC_DIR = Path(__file__).parent / "static"
@@ -25,6 +26,13 @@ XMAS_TEMPLATE = [
     ("Mariah Challenge", "Mariah Carey, “All I Want for Christmas Is You”"),
     ("Darlene Challenge", "Darlene Love, “Christmas (Baby Please Come Home)”"),
 ]
+
+
+def black_friday(year: int) -> date:
+    """The day after the fourth Thursday in November."""
+    nov1 = date(year, 11, 1)
+    first_thursday = 1 + (3 - nov1.weekday()) % 7
+    return date(year, 11, first_thursday + 21 + 1)
 
 
 def new_id() -> str:
@@ -42,9 +50,27 @@ def _iso(v: str) -> str:
     return v
 
 
+EMAIL_RE = r"^[^@\s]+@[^@\s]+\.[^@\s]+$"
+
+
 class SignupIn(BaseModel):
-    email: str = Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    email: str = Field(min_length=3, max_length=254, pattern=EMAIL_RE)
     name: str = Field(min_length=1, max_length=60)
+    password: str = Field(min_length=8, max_length=200)
+    next: str | None = Field(default=None, max_length=100)
+
+
+class EmailIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254, pattern=EMAIL_RE)
+    next: str | None = Field(default=None, max_length=100)
+
+
+class TokenIn(BaseModel):
+    token: str = Field(min_length=10, max_length=100)
+
+
+class ResetIn(BaseModel):
+    token: str = Field(min_length=10, max_length=100)
     password: str = Field(min_length=8, max_length=200)
 
 
@@ -202,6 +228,9 @@ def healthz() -> dict:
 
 # --- accounts ---
 
+CHECK_EMAIL = {"status": "check_email", "detail": "Check your email for a link to finish."}
+
+
 def me_payload(db: sqlite3.Connection, user: sqlite3.Row) -> dict:
     groups = db.execute(
         "SELECT g.id, g.name, m.role FROM memberships m JOIN groups g ON g.id = m.group_id "
@@ -211,18 +240,122 @@ def me_payload(db: sqlite3.Connection, user: sqlite3.Row) -> dict:
     return {"id": user["id"], "email": user["email"], "name": user["name"], "groups": [dict(g) for g in groups]}
 
 
-@app.post("/api/auth/signup", status_code=201)
-def signup(body: SignupIn, request: Request, response: Response) -> dict:
+def safe_next(path: str | None) -> str | None:
+    """Only same-site paths into the app, so an email link can't bounce people elsewhere."""
+    if path and re.fullmatch(r"/(join|g)/[A-Za-z0-9_-]{1,64}", path):
+        return path
+    return None
+
+
+def send_or_502(to: str, subject: str, text: str, button: tuple[str, str]) -> None:
+    try:
+        mail.send(to, subject, text, button)
+    except mail.MailError:
+        raise HTTPException(502, "We couldn't send the email just now. Try again in a few minutes.")
+
+
+def send_verification(db: sqlite3.Connection, user: sqlite3.Row, next_path: str | None) -> None:
+    token = auth.issue_email_token(db, user["id"], "verify", next_path)
+    send_or_502(
+        user["email"],
+        "Confirm your email for Survive the Season",
+        f"Hi {user['name']},\n\nConfirm your email to finish setting up your Survive the Season account. "
+        "The link works for 48 hours.\n\nIf you didn't sign up, you can ignore this email.",
+        ("Confirm my email", f"{mail.app_url()}/verify?token={token}"),
+    )
+
+
+def send_reset(db: sqlite3.Connection, user: sqlite3.Row) -> None:
+    token = auth.issue_email_token(db, user["id"], "reset")
+    send_or_502(
+        user["email"],
+        "Reset your Survive the Season password",
+        f"Hi {user['name']},\n\nSomeone asked to reset the password for this account. "
+        "The link works for one hour and can be used once.\n\nIf it wasn't you, you can ignore this email "
+        "and your password stays the same.",
+        ("Choose a new password", f"{mail.app_url()}/reset?token={token}"),
+    )
+
+
+@app.post("/api/auth/signup", status_code=202)
+def signup(body: SignupIn, request: Request) -> dict:
+    """Creates an unconfirmed account and emails a confirmation link. The answer is the same whether
+    or not the email already has an account, so the form can't be used to find out who's signed up."""
     auth.auth_limiter.check(client_ip(request))
     email = body.email.strip().lower()
+    auth.email_limiter.check(email)
+    next_path = safe_next(body.next)
     with connect() as db:
-        if db.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
-            raise HTTPException(409, "There's already an account with that email. Try signing in.")
-        uid = new_id()
+        user = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if user is None:
+            uid = new_id()
+            db.execute(
+                "INSERT INTO users (id, email, name, pw_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+                (uid, email, body.name.strip(), auth.hash_password(body.password), time.time()),
+            )
+            user = db.execute("SELECT * FROM users WHERE id = ?", (uid,)).fetchone()
+            send_verification(db, user, next_path)
+        elif user["email_verified_at"] is None:
+            # Not confirmed yet: take the newest details and send a fresh link.
+            db.execute(
+                "UPDATE users SET name = ?, pw_hash = ? WHERE id = ?",
+                (body.name.strip(), auth.hash_password(body.password), user["id"]),
+            )
+            send_verification(db, user, next_path)
+        else:
+            # Already has an account: tell them, with a reset link in case they forgot the password.
+            send_reset(db, user)
+    return CHECK_EMAIL
+
+
+@app.post("/api/auth/verify")
+def verify(body: TokenIn, response: Response) -> dict:
+    with connect() as db:
+        tok = auth.use_email_token(db, body.token, "verify")
         db.execute(
-            "INSERT INTO users (id, email, name, pw_hash, created_at) VALUES (?, ?, ?, ?, ?)",
-            (uid, email, body.name.strip(), auth.hash_password(body.password), time.time()),
+            "UPDATE users SET email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?", (time.time(), tok["user_id"])
         )
+        auth.start_session(db, response, tok["user_id"])
+        user = db.execute("SELECT id, email, name FROM users WHERE id = ?", (tok["user_id"],)).fetchone()
+        return {**me_payload(db, user), "next": safe_next(tok["next_path"])}
+
+
+@app.post("/api/auth/resend", status_code=202)
+def resend_verification(body: EmailIn, request: Request) -> dict:
+    auth.auth_limiter.check(client_ip(request))
+    email = body.email.strip().lower()
+    auth.email_limiter.check(email)
+    with connect() as db:
+        user = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if user and user["email_verified_at"] is None:
+            send_verification(db, user, safe_next(body.next))
+    return CHECK_EMAIL
+
+
+@app.post("/api/auth/forgot", status_code=202)
+def forgot_password(body: EmailIn, request: Request) -> dict:
+    auth.auth_limiter.check(client_ip(request))
+    email = body.email.strip().lower()
+    auth.email_limiter.check(email)
+    with connect() as db:
+        user = db.execute("SELECT * FROM users WHERE email = ?", (email,)).fetchone()
+        if user:
+            send_reset(db, user)
+    return CHECK_EMAIL
+
+
+@app.post("/api/auth/reset")
+def reset_password(body: ResetIn, request: Request, response: Response) -> dict:
+    auth.auth_limiter.check(client_ip(request))
+    with connect() as db:
+        tok = auth.use_email_token(db, body.token, "reset")
+        uid = tok["user_id"]
+        # Opening the emailed link also proves they own the address.
+        db.execute(
+            "UPDATE users SET pw_hash = ?, email_verified_at = COALESCE(email_verified_at, ?) WHERE id = ?",
+            (auth.hash_password(body.password), time.time(), uid),
+        )
+        db.execute("DELETE FROM sessions WHERE user_id = ?", (uid,))  # sign out every device
         auth.start_session(db, response, uid)
         user = db.execute("SELECT id, email, name FROM users WHERE id = ?", (uid,)).fetchone()
         return me_payload(db, user)
@@ -236,6 +369,8 @@ def login(body: LoginIn, request: Request, response: Response) -> dict:
         ok = auth.verify_password(body.password, row["pw_hash"] if row else auth._DUMMY_HASH)
         if not (row and ok):
             raise HTTPException(401, "That email and password don't match.")
+        if row["email_verified_at"] is None:
+            raise HTTPException(403, "unconfirmed")
         auth.start_session(db, response, row["id"])
         return me_payload(db, row)
 
@@ -288,7 +423,7 @@ def create_group(body: GroupIn, user=User) -> dict:
             for name, thing in XMAS_TEMPLATE:
                 db.execute(
                     'INSERT INTO challenges (id, group_id, name, thing, start, "end", season) VALUES (?,?,?,?,?,?,?)',
-                    (new_id(), gid, name, thing, f"{y}-12-01", f"{y}-12-24", str(y)),
+                    (new_id(), gid, name, thing, black_friday(y).isoformat(), f"{y}-12-24", str(y)),
                 )
         return state(db, gid, user["id"])
 
@@ -472,6 +607,8 @@ def copy_season(gid: str, season: str, body: NameIn, user=User) -> dict:
 
         def shift(d: str) -> str:
             x = date.fromisoformat(d)
+            if x == black_friday(x.year):  # keep Black Friday starts on Black Friday
+                return black_friday(x.year + 1).isoformat()
             try:
                 return x.replace(year=x.year + 1).isoformat()
             except ValueError:  # Feb 29
@@ -535,5 +672,7 @@ def service_worker() -> FileResponse:
 @app.get("/")
 @app.get("/g/{gid}")
 @app.get("/join/{code}")
+@app.get("/verify")
+@app.get("/reset")
 def index(gid: str | None = None, code: str | None = None) -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})

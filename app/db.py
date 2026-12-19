@@ -14,7 +14,17 @@ CREATE TABLE IF NOT EXISTS users (
     email TEXT NOT NULL UNIQUE COLLATE NOCASE,
     name TEXT NOT NULL,
     pw_hash TEXT NOT NULL,
+    email_verified_at REAL,
     created_at REAL NOT NULL
+);
+-- One-time links sent by email: confirming an address, or resetting a password.
+CREATE TABLE IF NOT EXISTS email_tokens (
+    token_hash TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    purpose TEXT NOT NULL CHECK (purpose IN ('verify', 'reset')),
+    next_path TEXT,
+    expires_at REAL NOT NULL,
+    used_at REAL
 );
 CREATE TABLE IF NOT EXISTS sessions (
     token_hash TEXT PRIMARY KEY,
@@ -64,6 +74,7 @@ CREATE INDEX IF NOT EXISTS memberships_user ON memberships(user_id);
 CREATE INDEX IF NOT EXISTS people_group ON people(group_id);
 CREATE INDEX IF NOT EXISTS challenges_group ON challenges(group_id);
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS email_tokens_user ON email_tokens(user_id, purpose);
 """
 
 
@@ -75,6 +86,14 @@ def init_db() -> None:
     db_path().parent.mkdir(parents=True, exist_ok=True)
     with connect() as db:
         db.executescript(SCHEMA)
+        _migrate(db)
+
+
+def _migrate(db: sqlite3.Connection) -> None:
+    """Small additive migrations for databases created by earlier versions."""
+    cols = {r["name"] for r in db.execute("PRAGMA table_info(users)")}
+    if "email_verified_at" not in cols:
+        db.execute("ALTER TABLE users ADD COLUMN email_verified_at REAL")
 
 
 @contextmanager

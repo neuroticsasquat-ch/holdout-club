@@ -1,4 +1,5 @@
 import importlib
+import re
 
 import pytest
 from fastapi.testclient import TestClient
@@ -8,10 +9,15 @@ from fastapi.testclient import TestClient
 def make_client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("COOKIE_SECURE", "0")
+    monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.setenv("APP_URL", "https://survive.test")
     import app.auth as auth
+    import app.mail as mail
     import app.main as main
     importlib.reload(auth)
+    importlib.reload(mail)
     importlib.reload(main)
+    mail.OUTBOX.clear()
     clients = []
 
     def make():
@@ -25,9 +31,24 @@ def make_client(tmp_path, monkeypatch):
         c.__exit__(None, None, None)
 
 
+def outbox():
+    import app.mail as mail
+    return mail.OUTBOX
+
+
+def link_token(msg, kind):
+    m = re.search(rf"https://survive\.test/{kind}\?token=([A-Za-z0-9_-]+)", msg["text"])
+    assert m, msg["text"]
+    return m.group(1)
+
+
 def signup(c, email, name="Someone", password="correct horse"):
+    """Sign up and confirm the email, leaving the client signed in."""
     r = c.post("/api/auth/signup", json={"email": email, "name": name, "password": password})
-    assert r.status_code == 201, r.text
+    assert r.status_code == 202, r.text
+    token = link_token(outbox()[-1], "verify")
+    r = c.post("/api/auth/verify", json={"token": token})
+    assert r.status_code == 200, r.text
     return r.json()
 
 
@@ -38,7 +59,10 @@ def test_signup_login_logout(make_client):
     assert me["email"] == "tom@example.com"
     assert c.get("/api/me").json()["name"] == "Tom"
 
-    assert c.post("/api/auth/signup", json={"email": "tom@example.com", "name": "X", "password": "whatever1"}).status_code == 409
+    # Signing up again with a confirmed email doesn't reveal the account; it emails a reset link instead.
+    r = c.post("/api/auth/signup", json={"email": "tom@example.com", "name": "X", "password": "whatever1"})
+    assert r.status_code == 202
+    assert "/reset?token=" in outbox()[-1]["text"]
     c.post("/api/auth/logout", json={})
     assert c.get("/api/me").status_code == 401
 
@@ -159,5 +183,98 @@ def test_frontend_routes(make_client):
     assert "Survive the Season" in c.get("/").text
     assert c.get("/g/anything").status_code == 200
     assert c.get("/join/anything").status_code == 200
+    assert c.get("/verify?token=abc").status_code == 200
+    assert c.get("/reset?token=abc").status_code == 200
     assert c.get("/manifest.webmanifest").headers["content-type"].startswith("application/manifest+json")
     assert c.get("/sw.js").status_code == 200
+
+
+def test_unconfirmed_account_cannot_sign_in(make_client):
+    c = make_client()
+    r = c.post("/api/auth/signup", json={"email": "new@example.com", "name": "New", "password": "longenough"})
+    assert r.status_code == 202 and c.get("/api/me").status_code == 401
+    assert outbox()[-1]["to"] == ["new@example.com"]
+    r = c.post("/api/auth/login", json={"email": "new@example.com", "password": "longenough"})
+    assert r.status_code == 403 and r.json()["detail"] == "unconfirmed"
+
+    # Resend issues a fresh link and the old one stops working.
+    old = link_token(outbox()[-1], "verify")
+    assert c.post("/api/auth/resend", json={"email": "new@example.com"}).status_code == 202
+    new = link_token(outbox()[-1], "verify")
+    assert c.post("/api/auth/verify", json={"token": old}).status_code == 400
+    assert c.post("/api/auth/verify", json={"token": new}).status_code == 200
+    # Links are single use.
+    assert c.post("/api/auth/verify", json={"token": new}).status_code == 400
+    assert c.post("/api/auth/login", json={"email": "new@example.com", "password": "longenough"}).status_code == 200
+
+
+def test_confirm_link_returns_to_invite(make_client):
+    owner, guest = make_client(), make_client()
+    signup(owner, "o@example.com", "Owner")
+    code = owner.post("/api/groups", json={"name": "Fam"}).json()["invite_code"]
+    guest.post("/api/auth/signup", json={"email": "g@example.com", "name": "Guest", "password": "longenough", "next": f"/join/{code}"})
+    r = guest.post("/api/auth/verify", json={"token": link_token(outbox()[-1], "verify")}).json()
+    assert r["next"] == f"/join/{code}"
+    # Anything that isn't an app path is dropped.
+    guest.post("/api/auth/signup", json={"email": "h@example.com", "name": "H", "password": "longenough", "next": "https://evil.example"})
+    assert guest.post("/api/auth/verify", json={"token": link_token(outbox()[-1], "verify")}).json()["next"] is None
+
+
+def test_password_reset(make_client):
+    phone, laptop = make_client(), make_client()
+    signup(phone, "t@example.com")
+    laptop.post("/api/auth/login", json={"email": "t@example.com", "password": "correct horse"})
+
+    n = len(outbox())
+    assert laptop.post("/api/auth/forgot", json={"email": "nobody@example.com"}).status_code == 202
+    assert len(outbox()) == n  # no email for unknown addresses, same answer
+    assert laptop.post("/api/auth/forgot", json={"email": "t@example.com"}).status_code == 202
+    token = link_token(outbox()[-1], "reset")
+
+    assert laptop.post("/api/auth/reset", json={"token": token, "password": "short"}).status_code == 422
+    assert laptop.post("/api/auth/reset", json={"token": token, "password": "brand new pass"}).status_code == 200
+    assert laptop.post("/api/auth/reset", json={"token": token, "password": "another one!"}).status_code == 400
+    assert phone.get("/api/me").status_code == 401  # other devices signed out
+    assert laptop.get("/api/me").status_code == 200
+    assert phone.post("/api/auth/login", json={"email": "t@example.com", "password": "brand new pass"}).status_code == 200
+
+
+def test_email_rate_limit(make_client):
+    c = make_client()
+    for _ in range(3):
+        assert c.post("/api/auth/forgot", json={"email": "x@example.com"}).status_code == 202
+    assert c.post("/api/auth/forgot", json={"email": "x@example.com"}).status_code == 429
+
+
+def test_resend_failure_rolls_back_signup(make_client, monkeypatch):
+    import app.mail as mail
+
+    def boom(*a, **k):
+        raise mail.MailError("down")
+
+    real_send = mail.send
+    monkeypatch.setattr(mail, "send", boom)
+    c = make_client()
+    r = c.post("/api/auth/signup", json={"email": "z@example.com", "name": "Z", "password": "longenough"})
+    assert r.status_code == 502
+    monkeypatch.setattr(mail, "send", real_send)
+    # The account wasn't half-created, so signing up again works normally.
+    assert c.post("/api/auth/signup", json={"email": "z@example.com", "name": "Z", "password": "longenough"}).status_code == 202
+
+
+def test_xmas_template_runs_black_friday_to_christmas_eve(make_client):
+    from datetime import date
+
+    from app.main import black_friday
+
+    assert black_friday(2026) == date(2026, 11, 27)
+    assert black_friday(2028) == date(2028, 11, 24)
+    c = make_client()
+    signup(c, "t@example.com")
+    g = c.post("/api/groups", json={"name": "Fam", "template": "xmas"}).json()
+    y = date.today().year
+    assert {(x["start"], x["end"]) for x in g["challenges"]} == {(black_friday(y).isoformat(), f"{y}-12-24")}
+    # Copying to next season moves the start to next year's Black Friday, not the same calendar date.
+    s = c.post(f"/api/groups/{g['id']}/seasons/{y}/copy", json={"name": str(y + 1)}).json()
+    nxt = [x for x in s["challenges"] if x["season"] == str(y + 1)]
+    assert {x["start"] for x in nxt} == {black_friday(y + 1).isoformat()}

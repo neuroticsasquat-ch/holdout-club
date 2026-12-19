@@ -34,34 +34,93 @@ function header(label) {
   $('#account').innerHTML = ME ? `<a href="/" class="btn small">My groups</a> <button class="btn small" data-act="account">${esc(ME.name)}</button>` : '';
 }
 
-/* ---------- sign in / sign up ---------- */
-function authView(next, intro) {
+/* ---------- sign in / sign up / reset ---------- */
+function checkEmailView(email, next, kind) {
+  header(''); $('#tabs').innerHTML = '';
+  const what = kind === 'reset' ? 'a link to choose a new password' : 'a link to confirm your email';
+  $('#view').innerHTML = `<div class="card"><h3>Check your email</h3>
+    <div class="sub">If <strong>${esc(email)}</strong> can be used here, we’ve sent ${what}. It can take a minute, and it may land in spam.</div>
+    <p class="note" id="resendMsg"></p>
+    <div class="actions" style="justify-content:space-between">
+      <button class="btn" id="backBtn">Back to sign in</button>
+      ${kind === 'reset' ? '' : '<button class="btn" id="resendBtn">Send it again</button>'}
+    </div></div>`;
+  $('#backBtn').onclick = () => authView(next, null, 'login');
+  if ($('#resendBtn')) $('#resendBtn').onclick = async () => {
+    try { await api('POST', '/auth/resend', { email, next: nextPath(next) }); $('#resendMsg').textContent = 'Sent again.'; }
+    catch (e) { $('#resendMsg').textContent = e.message; }
+  };
+}
+// The path to come back to after confirming, if it's a join link or a group.
+const nextPath = () => (/^\/(join|g)\/[A-Za-z0-9_-]+$/.test(location.pathname) ? location.pathname : null);
+
+function authView(next, intro, startMode) {
   header('');
   $('#tabs').innerHTML = '';
-  let mode = 'signup';
+  let mode = startMode || 'signup';
+  const titles = { signup: 'Create an account', login: 'Sign in', forgot: 'Reset your password' };
   const draw = () => {
     $('#view').innerHTML = `${intro ? `<div class="card"><div class="sub">${intro}</div></div>` : ''}
-    <div class="card"><h3>${mode === 'signup' ? 'Create an account' : 'Sign in'}</h3>
+    <div class="card"><h3>${titles[mode]}</h3>
       <form id="authForm">
         ${mode === 'signup' ? '<label>Your name</label><input name="name" required maxlength="60" autocomplete="name">' : ''}
         <label>Email</label><input name="email" type="email" required autocomplete="email">
-        <label>Password</label><input name="password" type="password" required minlength="${mode === 'signup' ? 8 : 1}" autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}">
-        ${mode === 'signup' ? '<div class="note">At least 8 characters.</div>' : ''}
+        ${mode !== 'forgot' ? `<label>Password</label><input name="password" type="password" required minlength="${mode === 'signup' ? 8 : 1}" autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}">` : '<div class="note">We’ll email you a link to choose a new password.</div>'}
+        ${mode === 'signup' ? '<div class="note">At least 8 characters. We’ll email you a link to confirm your address.</div>' : ''}
         <p class="note" id="authErr" style="color:var(--out)"></p>
-        <div class="actions" style="justify-content:space-between">
-          <button type="button" class="btn" id="swap">${mode === 'signup' ? 'I have an account' : 'Create an account instead'}</button>
-          <button class="btn primary">${mode === 'signup' ? 'Create account' : 'Sign in'}</button>
+        <div class="actions" style="justify-content:space-between;flex-wrap:wrap">
+          <div style="display:flex;gap:8px;flex-wrap:wrap">
+            ${mode !== 'signup' ? '<button type="button" class="btn" data-mode="signup">Create an account</button>' : '<button type="button" class="btn" data-mode="login">I have an account</button>'}
+            ${mode === 'login' ? '<button type="button" class="btn" data-mode="forgot">Forgot password?</button>' : ''}
+            ${mode === 'forgot' ? '<button type="button" class="btn" data-mode="login">Sign in</button>' : ''}
+          </div>
+          <button class="btn primary">${mode === 'signup' ? 'Create account' : mode === 'login' ? 'Sign in' : 'Send link'}</button>
         </div>
       </form></div>`;
-    $('#swap').onclick = () => { mode = mode === 'signup' ? 'login' : 'signup'; draw(); };
+    $('#view').querySelectorAll('[data-mode]').forEach(b => { b.onclick = () => { mode = b.dataset.mode; draw(); }; });
     $('#authForm').onsubmit = async e => {
       e.preventDefault();
       const fd = Object.fromEntries(new FormData(e.target));
-      try { ME = await api('POST', '/auth/' + mode, fd); await next(); }
-      catch (err) { $('#authErr').textContent = err.message; }
+      try {
+        if (mode === 'signup') { await api('POST', '/auth/signup', { ...fd, next: nextPath() }); return checkEmailView(fd.email, next, 'verify'); }
+        if (mode === 'forgot') { await api('POST', '/auth/forgot', { email: fd.email }); return checkEmailView(fd.email, next, 'reset'); }
+        ME = await api('POST', '/auth/login', fd); await next();
+      } catch (err) {
+        if (err.status === 403 && err.message === 'unconfirmed') {
+          $('#authErr').innerHTML = 'You haven’t confirmed your email yet. <button type="button" class="btn small" id="resendNow">Send the link again</button>';
+          $('#resendNow').onclick = async () => { await api('POST', '/auth/resend', { email: fd.email, next: nextPath() }).catch(() => {}); checkEmailView(fd.email, next, 'verify'); };
+        } else $('#authErr').textContent = err.message;
+      }
     };
   };
   draw();
+}
+
+async function verifyView(token) {
+  header(''); $('#tabs').innerHTML = '';
+  $('#view').innerHTML = '<div class="card empty">Confirming your email…</div>';
+  try {
+    const r = await api('POST', '/auth/verify', { token });
+    history.replaceState(null, '', '/');
+    go(r.next || '/');
+  } catch (e) {
+    $('#view').innerHTML = `<div class="card"><h3>That link didn’t work</h3><div class="sub">${esc(e.message)}</div>
+      <div class="actions" style="justify-content:flex-start"><a class="btn" href="/">Sign in</a></div></div>`;
+  }
+}
+
+function resetView(token) {
+  header(''); $('#tabs').innerHTML = '';
+  $('#view').innerHTML = `<div class="card"><h3>Choose a new password</h3>
+    <form id="resetForm"><label>New password</label><input name="password" type="password" required minlength="8" autocomplete="new-password">
+    <div class="note">At least 8 characters. This signs you out everywhere else.</div>
+    <p class="note" id="resetErr" style="color:var(--out)"></p>
+    <div class="actions"><button class="btn primary">Save password</button></div></form></div>`;
+  $('#resetForm').onsubmit = async e => {
+    e.preventDefault();
+    try { await api('POST', '/auth/reset', { token, password: new FormData(e.target).get('password') }); history.replaceState(null, '', '/'); go('/'); }
+    catch (err) { $('#resetErr').textContent = err.message; }
+  };
 }
 
 /* ---------- home: my groups ---------- */
@@ -208,9 +267,15 @@ function ask(html, onOk, okLabel = 'Save') {
   dlg.returnValue = ''; dlg.showModal();
   const f = form.querySelector('input:not([type=checkbox]),textarea'); if (f) f.focus();
 }
+// The day after the fourth Thursday in November, as YYYY-MM-DD.
+function blackFriday(y) {
+  const nov1 = new Date(y, 10, 1).getDay(); // 0 = Sunday
+  return y + '-11-' + String(1 + (4 - nov1 + 7) % 7 + 22).padStart(2, '0');
+}
 function challengeForm(c, season) {
   const y = season || String(new Date().getFullYear());
-  c = c || { name: '', thing: '', start: y + '-12-01', end: y + '-12-24', season: y };
+  const yn = /^\d{4}$/.test(y) ? Number(y) : new Date().getFullYear();
+  c = c || { name: '', thing: '', start: blackFriday(yn), end: yn + '-12-24', season: y };
   return `<h3 style="margin-top:0">${c.id ? 'Edit challenge' : 'New challenge'}</h3>
   <label>Name</label><input name="name" required maxlength="100" value="${esc(c.name)}" placeholder="e.g. Whamageddon">
   <label>What you're avoiding</label><input name="thing" maxlength="200" value="${esc(c.thing)}" placeholder="A song, a word, a food, anything">
@@ -276,6 +341,9 @@ document.addEventListener('change', e => { if (e.target.id === 'gname') { const 
 /* ---------- start ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
 (async () => {
+  const token = new URLSearchParams(location.search).get('token');
+  if (path === '/verify' && token) return verifyView(token);
+  if (path === '/reset' && token) return resetView(token);
   try { ME = await api('GET', '/me'); } catch (e) { ME = null; }
   if (joinMatch) return joinView(joinMatch[1]);
   if (!ME) return authView(() => go(location.pathname));
