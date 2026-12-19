@@ -189,7 +189,7 @@ function render() {
 
 function season(s) {
   const list = S.challenges.filter(c => c.season === s).sort((a, b) => a.start.localeCompare(b.start) || a.name.localeCompare(b.name));
-  let h = '';
+  let h = pushCard();
   if (!list.length) h += '<div class="card empty">No challenges this season yet.</div>';
   for (const c of list) {
     const st = status(c), len = dayDiff(c.start, c.end) + 1;
@@ -259,6 +259,43 @@ function setup() {
   return h;
 }
 
+/* ---------- notifications ---------- */
+const pushSupported = 'serviceWorker' in navigator && 'PushManager' in window && 'Notification' in window;
+const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
+const isStandalone = window.matchMedia('(display-mode: standalone)').matches || navigator.standalone === true;
+let pushOn = false, pushHidden = localStorage.getItem('survive-push-hidden') === '1';
+function b64ToBytes(s) {
+  const pad = '='.repeat((4 - s.length % 4) % 4), raw = atob((s + pad).replace(/-/g, '+').replace(/_/g, '/'));
+  return Uint8Array.from(raw, c => c.charCodeAt(0));
+}
+async function checkPush() {
+  if (!pushSupported || Notification.permission !== 'granted') return false;
+  const reg = await navigator.serviceWorker.ready;
+  return !!(await reg.pushManager.getSubscription());
+}
+async function enablePush() {
+  if (isIOS && !isStandalone) { alert('On iPhone and iPad, add this app to your Home Screen first (Share, then Add to Home Screen), then open it from there and turn on notifications.'); return; }
+  if (!pushSupported) { alert('This browser doesn’t support notifications.'); return; }
+  const { key } = await api('GET', '/push/key');
+  if (!key) { alert('Notifications aren’t set up on this server yet.'); return; }
+  if (await Notification.requestPermission() !== 'granted') { alert('Notifications are blocked. You can allow them in your browser’s site settings.'); return; }
+  const reg = await navigator.serviceWorker.ready;
+  const sub = await reg.pushManager.subscribe({ userVisibleOnly: true, applicationServerKey: b64ToBytes(key) });
+  await api('POST', '/push/subscriptions', sub.toJSON());
+  pushOn = true;
+}
+async function disablePush() {
+  if (!pushSupported) return;
+  const reg = await navigator.serviceWorker.ready, sub = await reg.pushManager.getSubscription();
+  if (sub) { await api('POST', '/push/unsubscribe', { endpoint: sub.endpoint }).catch(() => {}); await sub.unsubscribe(); }
+  pushOn = false;
+}
+function pushCard() {
+  if (pushOn || pushHidden || !(pushSupported || isIOS)) return '';
+  return `<div class="card"><div class="meta"><div><h3>Get notified</h3><div class="sub">Find out when someone’s out, when a challenge starts, and who survived.</div></div></div>
+    <div class="actions" style="justify-content:flex-start"><button class="btn primary" data-act="pushOn">Turn on notifications</button><button class="btn" data-act="pushHide">Not now</button></div></div>`;
+}
+
 /* ---------- dialogs ---------- */
 const dlg = $('#dlg'), form = $('#dlgForm');
 function ask(html, onOk, okLabel = 'Save') {
@@ -288,6 +325,7 @@ const chFrom = fd => ({ name: fd.get('name').trim(), thing: fd.get('thing').trim
 function accountDialog() {
   ask(`<h3 style="margin-top:0">Your account</h3><div class="sub">${esc(ME.email)}</div>
     <label>Name</label><input name="name" required maxlength="60" value="${esc(ME.name)}">
+    ${pushSupported || isIOS ? `<label>Notifications on this device</label><button type="button" class="btn" id="pushToggle">${pushOn ? 'Turn off notifications' : 'Turn on notifications'}</button>` : ''}
     <label>Current password (only to change it)</label><input name="current" type="password" autocomplete="current-password">
     <label>New password</label><input name="new" type="password" minlength="8" autocomplete="new-password">
     <div class="actions" style="justify-content:flex-start"><button type="button" class="btn danger" id="signOut">Sign out</button></div>`,
@@ -298,7 +336,11 @@ function accountDialog() {
         header(S ? S.name : '');
       } catch (e) { alert(e.message); }
     });
-  $('#signOut').onclick = async () => { await api('POST', '/auth/logout', {}); go('/'); };
+  if ($('#pushToggle')) $('#pushToggle').onclick = async e => {
+    try { if (pushOn) await disablePush(); else await enablePush(); e.target.textContent = pushOn ? 'Turn off notifications' : 'Turn on notifications'; if (S) render(); }
+    catch (err) { alert(err.message || 'Couldn’t change notifications.'); }
+  };
+  $('#signOut').onclick = async () => { await disablePush().catch(() => {}); await api('POST', '/auth/logout', {}); go('/'); };
 }
 
 document.addEventListener('click', e => {
@@ -307,6 +349,8 @@ document.addEventListener('click', e => {
   const b = e.target.closest('[data-act]'); if (!b) return;
   const a = b.dataset.act;
   if (a === 'account') return accountDialog();
+  if (a === 'pushOn') { enablePush().then(() => S && render(), err => alert(err.message || 'Couldn’t turn on notifications.')); return; }
+  if (a === 'pushHide') { pushHidden = true; localStorage.setItem('survive-push-hidden', '1'); if (S) render(); return; }
   if (!S) return;
   const c = S.challenges.find(x => x.id === b.dataset.c), p = S.people.find(x => x.id === b.dataset.p), m = S.members.find(x => x.id === b.dataset.u);
   if (a === 'out') ask(`<h3 style="margin-top:0">${esc(p.name)} is out</h3><div class="sub">${esc(c.name)}</div>
@@ -347,6 +391,7 @@ if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').cat
   try { ME = await api('GET', '/me'); } catch (e) { ME = null; }
   if (joinMatch) return joinView(joinMatch[1]);
   if (!ME) return authView(() => go(location.pathname));
+  pushOn = await checkPush().catch(() => false);
   if (!groupMatch) return home();
   try { load(await api('GET', '/groups/' + groupMatch[1])); }
   catch (e) { header(''); $('#view').innerHTML = '<div class="card empty">You’re not in that group, or it no longer exists. <a href="/">See your groups</a>.</div>'; return; }

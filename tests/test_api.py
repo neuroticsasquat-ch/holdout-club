@@ -10,14 +10,20 @@ def make_client(tmp_path, monkeypatch):
     monkeypatch.setenv("DATA_DIR", str(tmp_path))
     monkeypatch.setenv("COOKIE_SECURE", "0")
     monkeypatch.delenv("RESEND_API_KEY", raising=False)
+    monkeypatch.delenv("VAPID_PRIVATE_KEY", raising=False)
+    monkeypatch.delenv("VAPID_PUBLIC_KEY", raising=False)
+    monkeypatch.setenv("DISABLE_SCHEDULER", "1")
     monkeypatch.setenv("APP_URL", "https://survive.test")
     import app.auth as auth
     import app.mail as mail
     import app.main as main
+    import app.push as push
     importlib.reload(auth)
     importlib.reload(mail)
+    importlib.reload(push)
     importlib.reload(main)
     mail.OUTBOX.clear()
+    push.SENT.clear()
     clients = []
 
     def make():
@@ -278,3 +284,96 @@ def test_xmas_template_runs_black_friday_to_christmas_eve(make_client):
     s = c.post(f"/api/groups/{g['id']}/seasons/{y}/copy", json={"name": str(y + 1)}).json()
     nxt = [x for x in s["challenges"] if x["season"] == str(y + 1)]
     assert {x["start"] for x in nxt} == {black_friday(y + 1).isoformat()}
+
+
+def subscribe(c, n):
+    r = c.post("/api/push/subscriptions", json={"endpoint": f"https://push.example/{n}", "keys": {"p256dh": "k" * 20, "auth": "a" * 10}})
+    assert r.status_code == 201, r.text
+
+
+def test_out_notifies_the_rest_of_the_group(make_client):
+    import app.push as push
+
+    tom, jeanne, outsider = make_client(), make_client(), make_client()
+    signup(tom, "t@example.com", "Tom")
+    jid = signup(jeanne, "j@example.com", "Jeanne")["id"]
+    signup(outsider, "o@example.com", "Outsider")
+    g = tom.post("/api/groups", json={"name": "Fam"}).json()
+    jeanne.post(f"/api/invites/{g['invite_code']}/join", json={})
+    for i, c in enumerate((tom, jeanne, outsider)):
+        subscribe(c, i)
+    s = tom.post(f"/api/groups/{g['id']}/challenges", json={
+        "name": "Whamageddon", "thing": "Last Christmas", "start": "2026-11-27", "end": "2026-12-24", "season": "2026"}).json()
+    cid = s["challenges"][0]["id"]
+    tom_player = next(p for p in s["people"] if p["name"] == "Tom")
+
+    tom.put(f"/api/groups/{g['id']}/challenges/{cid}/outs/{tom_player['id']}", json={"date": "2026-12-03", "note": "Target"})
+    assert [n["user_id"] for n in push.SENT] == [jid]  # not Tom, not the outsider
+    assert push.SENT[0]["title"] == "Tom is out of Whamageddon"
+    assert "Dec 3 (Target)" in push.SENT[0]["body"] and "1 still in" in push.SENT[0]["body"]
+
+    # Editing an existing out doesn't notify again.
+    tom.put(f"/api/groups/{g['id']}/challenges/{cid}/outs/{tom_player['id']}", json={"date": "2026-12-04"})
+    assert len(push.SENT) == 1
+
+    # Unsubscribed devices get nothing.
+    jeanne.post("/api/push/unsubscribe", json={"endpoint": "https://push.example/1"})
+    tom.delete(f"/api/groups/{g['id']}/challenges/{cid}/outs/{tom_player['id']}")
+    tom.put(f"/api/groups/{g['id']}/challenges/{cid}/outs/{tom_player['id']}", json={"date": "2026-12-05"})
+    assert len(push.SENT) == 1
+
+
+def test_start_and_end_notifications(make_client):
+    from datetime import datetime
+
+    import app.push as push
+
+    tom, jeanne = make_client(), make_client()
+    signup(tom, "t@example.com", "Tom")
+    signup(jeanne, "j@example.com", "Jeanne")
+    g = tom.post("/api/groups", json={"name": "Fam"}).json()
+    jeanne.post(f"/api/invites/{g['invite_code']}/join", json={})
+    subscribe(tom, 0)
+    subscribe(jeanne, 1)
+    y = datetime.now().year + 1  # safely in the future
+    s = tom.post(f"/api/groups/{g['id']}/challenges", json={
+        "name": "Mariah Challenge", "thing": "All I Want for Christmas Is You", "start": f"{y}-11-27", "end": f"{y}-12-24", "season": str(y)}).json()
+    cid = s["challenges"][0]["id"]
+    people = {p["name"]: p["id"] for p in s["people"]}
+    tz = push.app_tz()
+
+    push.run_schedule(datetime(y, 11, 26, 23, 0, tzinfo=tz))
+    assert push.SENT == []
+    push.run_schedule(datetime(y, 11, 27, 0, 5, tzinfo=tz))
+    assert [n["title"] for n in push.SENT] == ["Mariah Challenge has started"] * 2
+    push.run_schedule(datetime(y, 11, 27, 9, 0, tzinfo=tz))
+    assert len(push.SENT) == 2  # only once
+
+    tom.put(f"/api/groups/{g['id']}/challenges/{cid}/outs/{people['Tom']}", json={"date": f"{y}-12-10"})
+    push.SENT.clear()
+    push.run_schedule(datetime(y, 12, 24, 23, 58, tzinfo=tz))
+    assert push.SENT == []  # last day isn't over yet
+    push.run_schedule(datetime(y, 12, 25, 0, 2, tzinfo=tz))
+    assert {n["title"] for n in push.SENT} == {"Mariah Challenge is over"}
+    assert push.SENT[0]["body"] == "Jeanne is the only survivor!"
+
+
+def test_past_challenges_are_not_announced(make_client):
+    import app.push as push
+
+    c = make_client()
+    signup(c, "t@example.com")
+    subscribe(c, 0)
+    g = c.post("/api/groups", json={"name": "Fam"}).json()
+    c.post(f"/api/groups/{g['id']}/challenges", json={"name": "Old", "start": "2020-11-27", "end": "2020-12-24", "season": "2020"})
+    push.run_schedule()
+    assert push.SENT == []
+
+
+def test_results_text():
+
+    from app.push import _names
+
+    assert _names(["A"]) == "A"
+    assert _names(["A", "B"]) == "A and B"
+    assert _names(["A", "B", "C"]) == "A, B, and C"

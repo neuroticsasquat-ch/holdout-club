@@ -12,6 +12,7 @@ stretch of days. Whoever runs into the thing is out; whoever lasts to the end su
 - **Challenges:** a name, the thing to avoid, a start and end date, and a season label. A new group can start with the four Christmas song challenges (Little Drummer Boy, Wham!, Mariah Carey, Darlene Love), from 12:01am on Black Friday through 11:59pm on Dec 24. Copying a season forward keeps a Black Friday start on next year's Black Friday.
 - **Scoring:** mark someone out with a date and an optional note. The all-time tab ranks people by challenges survived, with total days lasted as the tiebreaker.
 - **Seasons:** copy last season's challenges forward a year with one button.
+- **Notifications:** web push to every device a member turned notifications on for: when someone in the group is out (not sent to whoever marked it), when a challenge starts, and when it ends, with who survived. Start and end are checked every 5 minutes in `APP_TZ`, so a challenge starts at 12:01am on its first day and its results go out just after midnight following its last day. On iPhone and iPad, notifications only work after adding the app to the Home Screen (iOS 16.4 or later).
 - **Live-ish updates:** the page polls a cheap version endpoint every 15 seconds and when it comes back to the foreground.
 
 ## Stack
@@ -38,6 +39,9 @@ The database lives in `$DATA_DIR/survive.db` (default `./data`).
 | `APP_URL` | `http://localhost:8000` | Public base URL, used in email links. Set it to your real domain. |
 | `RESEND_API_KEY` | unset | Resend API key. Without it, emails are printed to the log instead of sent. |
 | `MAIL_FROM` | `Survive the Season <onboarding@resend.dev>` | Sender. Use an address on a domain you've verified in Resend. |
+| `VAPID_PUBLIC_KEY` / `VAPID_PRIVATE_KEY` | unset | Web push keys. Make a pair with `python scripts/make_vapid_keys.py`. Without them, notifications are only logged. |
+| `VAPID_SUBJECT` | `mailto:admin@example.com` | A contact address push services can reach you at, as `mailto:you@yourdomain`. |
+| `APP_TZ` | `America/New_York` | Time zone challenge days are counted in. |
 | `DATA_DIR` | `./data` | Where `survive.db` lives. `/data` in the container. |
 | `COOKIE_SECURE` | `1` | Set to `0` only for local HTTP development. |
 
@@ -47,7 +51,7 @@ The database lives in `$DATA_DIR/survive.db` (default `./data`).
 2. Pick **Docker Compose** as the build pack (it uses `docker-compose.yml`), or **Dockerfile** if you'd rather manage the volume yourself.
 3. Set the domain on the `app` service, port `8000`.
 4. If you use the Dockerfile build pack, add a persistent storage volume mounted at `/data`. The compose file already declares `survive-data:/data`.
-5. Add the environment variables `APP_URL`, `RESEND_API_KEY` and `MAIL_FROM`. In Resend, verify the domain you send from first.
+5. Add the environment variables `APP_URL`, `RESEND_API_KEY`, `MAIL_FROM`, `VAPID_PUBLIC_KEY`, `VAPID_PRIVATE_KEY` and `VAPID_SUBJECT`. In Resend, verify the domain you send from first. Keep the VAPID keys the same between deploys, because changing them cuts off every device that turned notifications on.
 6. Deploy. Health check: `GET /healthz`.
 
 HTTPS matters: browsers only install a PWA and run the service worker over HTTPS, which Coolify's proxy handles.
@@ -84,10 +88,14 @@ Writes must send `Content-Type: application/json`; with `SameSite=Lax` cookies t
 | POST / PATCH / DELETE | `/api/groups/{id}/people[/{pid}]` | |
 | POST / PUT / DELETE | `/api/groups/{id}/challenges[/{cid}]` | |
 | POST | `/api/groups/{id}/seasons/{season}/copy` | `{name}` of the new season |
-| PUT / DELETE | `/api/groups/{id}/challenges/{cid}/outs/{pid}` | `{date, note}` |
+| PUT / DELETE | `/api/groups/{id}/challenges/{cid}/outs/{pid}` | `{date, note}`; a new out notifies the group |
+| GET | `/api/push/key` | VAPID public key |
+| POST | `/api/push/subscriptions` | a `PushSubscription.toJSON()` |
+| POST | `/api/push/unsubscribe` | `{endpoint}` |
 
 ## Known limits
 
 - Log-in, sign-up and email sends are rate limited in memory (10 tries per IP per 5 minutes, 3 emails per address per hour), so the limits reset when the container restarts.
 - Changing the email on an account isn't supported yet.
+- The notification scheduler runs inside the web process, so run a single container (the default). Two copies would each send the start and end notifications.
 - Set `COOKIE_SECURE=0` only for local HTTP development; leave it on in production.

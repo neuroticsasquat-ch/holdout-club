@@ -60,7 +60,17 @@ CREATE TABLE IF NOT EXISTS challenges (
     thing TEXT NOT NULL DEFAULT '',
     start TEXT NOT NULL,
     "end" TEXT NOT NULL,
-    season TEXT NOT NULL
+    season TEXT NOT NULL,
+    start_notified INTEGER NOT NULL DEFAULT 0,
+    end_notified INTEGER NOT NULL DEFAULT 0
+);
+-- A browser or phone that turned notifications on.
+CREATE TABLE IF NOT EXISTS push_subscriptions (
+    endpoint TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    p256dh TEXT NOT NULL,
+    auth TEXT NOT NULL,
+    created_at REAL NOT NULL
 );
 CREATE TABLE IF NOT EXISTS outs (
     challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
@@ -74,6 +84,7 @@ CREATE INDEX IF NOT EXISTS memberships_user ON memberships(user_id);
 CREATE INDEX IF NOT EXISTS people_group ON people(group_id);
 CREATE INDEX IF NOT EXISTS challenges_group ON challenges(group_id);
 CREATE INDEX IF NOT EXISTS sessions_user ON sessions(user_id);
+CREATE INDEX IF NOT EXISTS push_user ON push_subscriptions(user_id);
 CREATE INDEX IF NOT EXISTS email_tokens_user ON email_tokens(user_id, purpose);
 """
 
@@ -94,6 +105,10 @@ def _migrate(db: sqlite3.Connection) -> None:
     cols = {r["name"] for r in db.execute("PRAGMA table_info(users)")}
     if "email_verified_at" not in cols:
         db.execute("ALTER TABLE users ADD COLUMN email_verified_at REAL")
+    cols = {r["name"] for r in db.execute("PRAGMA table_info(challenges)")}
+    for col in ("start_notified", "end_notified"):
+        if col not in cols:
+            db.execute(f"ALTER TABLE challenges ADD COLUMN {col} INTEGER NOT NULL DEFAULT 0")
 
 
 @contextmanager
