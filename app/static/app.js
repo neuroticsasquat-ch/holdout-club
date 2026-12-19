@@ -5,79 +5,124 @@ const esc = s => String(s ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': 
 const today = () => { const d = new Date(); return d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0'); };
 const fmt = d => { if (!d) return ''; const [y, m, dd] = d.split('-').map(Number); return new Date(y, m - 1, dd).toLocaleDateString(undefined, { month: 'short', day: 'numeric' }); };
 const dayDiff = (a, b) => Math.round((new Date(b) - new Date(a)) / 864e5);
-const RECENT = 'survive-recent-groups';
 
-const match = location.pathname.match(/^\/g\/([A-Za-z0-9_-]+)/);
-const code = match ? match[1] : null;
-let S = null, tab = null, outs = {};
+const path = location.pathname;
+const groupMatch = path.match(/^\/g\/([A-Za-z0-9_-]+)/);
+const joinMatch = path.match(/^\/join\/([A-Za-z0-9_-]+)/);
+let ME = null, S = null, tab = null, outs = {};
 
 /* ---------- API ---------- */
-async function api(method, path, body) {
-  const res = await fetch('/api/groups' + path, {
-    method, headers: body ? { 'Content-Type': 'application/json' } : {}, body: body ? JSON.stringify(body) : undefined,
+class ApiError extends Error { constructor(status, msg) { super(msg); this.status = status; } }
+async function api(method, url, body) {
+  const res = await fetch('/api' + url, {
+    method, credentials: 'same-origin',
+    headers: body !== undefined ? { 'Content-Type': 'application/json' } : {},
+    body: body !== undefined ? JSON.stringify(body) : undefined,
   });
   if (!res.ok) {
     let msg = 'That did not save. Check your connection and try again.';
-    try { const j = await res.json(); if (typeof j.detail === 'string') msg = j.detail; } catch (e) {}
-    throw new Error(msg);
+    try { const j = await res.json(); if (typeof j.detail === 'string') msg = j.detail; else if (Array.isArray(j.detail)) msg = 'Please check what you entered.'; } catch (e) {}
+    throw new ApiError(res.status, msg);
   }
   return res.json();
 }
-function load(state) {
-  S = state; outs = {};
-  for (const o of S.outs) (outs[o.challenge_id] = outs[o.challenge_id] || {})[o.person_id] = o;
-  remember(S.code, S.name);
-  render();
-}
-async function act(method, path, body) {
-  try { load(await api(method, '/' + code + path, body)); } catch (e) { alert(e.message); }
-}
-async function refresh() {
-  try { const { version } = await api('GET', '/' + code + '/version'); if (!S || version !== S.version) load(await api('GET', '/' + code)); setNote(); }
-  catch (e) { setNote('Can’t reach the scoreboard right now. What you see may be out of date.'); }
-}
-function setNote(msg) { $('#syncNote').textContent = msg || (S ? 'Anyone with this page’s link can see and change the scores, so only share it with your group.' : ''); }
+const go = url => { location.href = url; };
 
-function remember(c, name) {
-  let r = []; try { r = JSON.parse(localStorage.getItem(RECENT)) || []; } catch (e) {}
-  r = [{ code: c, name }, ...r.filter(x => x.code !== c)].slice(0, 10);
-  localStorage.setItem(RECENT, JSON.stringify(r));
+/* ---------- header ---------- */
+function header(label) {
+  $('#groupLabel').textContent = label || '';
+  $('#account').innerHTML = ME ? `<a href="/" class="btn small">My groups</a> <button class="btn small" data-act="account">${esc(ME.name)}</button>` : '';
 }
 
-/* ---------- landing ---------- */
-function landing() {
-  $('#groupLabel').textContent = '';
+/* ---------- sign in / sign up ---------- */
+function authView(next, intro) {
+  header('');
   $('#tabs').innerHTML = '';
-  let recent = []; try { recent = JSON.parse(localStorage.getItem(RECENT)) || []; } catch (e) {}
-  let h = `<div class="card"><h3>Start a group</h3><div class="sub">You get a link to share. Anyone with the link can keep score.</div>
+  let mode = 'signup';
+  const draw = () => {
+    $('#view').innerHTML = `${intro ? `<div class="card"><div class="sub">${intro}</div></div>` : ''}
+    <div class="card"><h3>${mode === 'signup' ? 'Create an account' : 'Sign in'}</h3>
+      <form id="authForm">
+        ${mode === 'signup' ? '<label>Your name</label><input name="name" required maxlength="60" autocomplete="name">' : ''}
+        <label>Email</label><input name="email" type="email" required autocomplete="email">
+        <label>Password</label><input name="password" type="password" required minlength="${mode === 'signup' ? 8 : 1}" autocomplete="${mode === 'signup' ? 'new-password' : 'current-password'}">
+        ${mode === 'signup' ? '<div class="note">At least 8 characters.</div>' : ''}
+        <p class="note" id="authErr" style="color:var(--out)"></p>
+        <div class="actions" style="justify-content:space-between">
+          <button type="button" class="btn" id="swap">${mode === 'signup' ? 'I have an account' : 'Create an account instead'}</button>
+          <button class="btn primary">${mode === 'signup' ? 'Create account' : 'Sign in'}</button>
+        </div>
+      </form></div>`;
+    $('#swap').onclick = () => { mode = mode === 'signup' ? 'login' : 'signup'; draw(); };
+    $('#authForm').onsubmit = async e => {
+      e.preventDefault();
+      const fd = Object.fromEntries(new FormData(e.target));
+      try { ME = await api('POST', '/auth/' + mode, fd); await next(); }
+      catch (err) { $('#authErr').textContent = err.message; }
+    };
+  };
+  draw();
+}
+
+/* ---------- home: my groups ---------- */
+function home() {
+  header('');
+  $('#tabs').innerHTML = '';
+  let h = '<div class="card"><h3>Your groups</h3>';
+  if (!ME.groups.length) h += '<div class="empty">You’re not in any groups yet. Start one below, or open a join link someone sent you.</div>';
+  for (const g of ME.groups) h += `<div class="row"><div class="name"><strong>${esc(g.name)}</strong><div class="note">${g.role === 'owner' ? 'Owner' : 'Member'}</div></div><a class="btn small" href="/g/${encodeURIComponent(g.id)}">Open</a></div>`;
+  h += `</div><div class="card"><h3>Start a group</h3><div class="sub">You’ll get a join link to send to your people.</div>
     <form id="newGroup"><label>Group name</label><input name="name" required maxlength="80" placeholder="The Boone family">
     <label style="display:flex;gap:8px;align-items:center;color:var(--ink)"><input type="checkbox" name="xmas" checked style="width:auto"> Start with the four Christmas song challenges</label>
     <div class="actions" style="justify-content:flex-start"><button class="btn primary">Create group</button></div></form></div>`;
-  if (recent.length) {
-    h += '<div class="card"><h3>Your groups</h3>';
-    for (const g of recent) h += `<div class="row"><div class="name">${esc(g.name)}</div><a class="btn small" href="/g/${encodeURIComponent(g.code)}">Open</a></div>`;
-    h += '</div>';
-  }
   $('#view').innerHTML = h;
-  $('#newGroup').addEventListener('submit', async e => {
+  $('#newGroup').onsubmit = async e => {
     e.preventDefault();
     const fd = new FormData(e.target);
-    try { const s = await api('POST', '', { name: fd.get('name').trim(), template: fd.get('xmas') ? 'xmas' : null }); remember(s.code, s.name); location.href = '/g/' + s.code; }
+    try { const s = await api('POST', '/groups', { name: fd.get('name').trim(), template: fd.get('xmas') ? 'xmas' : null }); go('/g/' + s.id); }
     catch (err) { alert(err.message); }
-  });
+  };
 }
 
-/* ---------- group views ---------- */
+/* ---------- join ---------- */
+async function joinView(code) {
+  let info;
+  try { info = await api('GET', '/invites/' + code); }
+  catch (e) { header(''); $('#view').innerHTML = `<div class="card empty">${esc(e.message)}</div>`; return; }
+  const doJoin = async () => { const s = await api('POST', `/invites/${code}/join`, {}); go('/g/' + s.id); };
+  if (!ME) return authView(doJoin, `You’ve been invited to join <strong>${esc(info.name)}</strong>. Create an account or sign in to join.`);
+  header('');
+  $('#view').innerHTML = `<div class="card"><h3>Join ${esc(info.name)}?</h3><div class="sub">You’ll be added as a player in this group’s challenges.</div>
+    <div class="actions" style="justify-content:flex-start"><button class="btn primary" id="joinBtn">Join group</button></div></div>`;
+  $('#joinBtn').onclick = () => doJoin().catch(e => alert(e.message));
+}
+
+/* ---------- group ---------- */
+function load(state) {
+  S = state; outs = {};
+  for (const o of S.outs) (outs[o.challenge_id] = outs[o.challenge_id] || {})[o.person_id] = o;
+  render();
+}
+async function act(method, url, body) {
+  try { load(await api(method, `/groups/${S.id}` + url, body)); } catch (e) { alert(e.message); }
+}
+async function refresh() {
+  try { const { version } = await api('GET', `/groups/${S.id}/version`); if (version !== S.version) load(await api('GET', `/groups/${S.id}`)); setNote(''); }
+  catch (e) { setNote(e.status === 404 ? 'You’re no longer in this group.' : 'Can’t reach the scoreboard right now. What you see may be out of date.'); }
+}
+function setNote(msg) { $('#syncNote').textContent = msg; }
+
+const isOwner = () => S.role === 'owner';
 function seasons() { const s = [...new Set(S.challenges.map(c => c.season))].sort().reverse(); return s.length ? s : [String(new Date().getFullYear())]; }
 function status(c) { const t = today(); if (t < c.start) return 'upcoming'; if (t > c.end) return 'over'; return 'live'; }
 const outOf = (c, p) => (outs[c.id] || {})[p.id];
 const survivors = c => S.people.filter(p => !outOf(c, p));
 
 function render() {
-  $('#groupLabel').textContent = S.name;
+  header(S.name);
   const ss = seasons();
   if (!tab || (tab !== 'all' && tab !== 'setup' && !ss.includes(tab))) tab = ss[0];
-  const tabs = [...ss.map(s => [s, s + ' season']), ['all', 'All-time'], ['setup', 'Setup']];
+  const tabs = [...ss.map(s => [s, s + ' season']), ['all', 'All-time'], ['setup', 'Group']];
   $('#tabs').innerHTML = tabs.map(([k, l]) => `<button class="tab" role="tab" data-tab="${esc(k)}" aria-selected="${tab === k}">${esc(l)}</button>`).join('');
   if (document.activeElement && document.activeElement.id === 'gname') return;
   $('#view').innerHTML = tab === 'all' ? allTime() : tab === 'setup' ? setup() : season(tab);
@@ -94,13 +139,12 @@ function season(s) {
     h += `<div class="card"><div class="meta"><div><h3>${esc(c.name)}</h3><div class="sub">${c.thing ? esc(c.thing) + ' · ' : ''}${fmt(c.start)} to ${fmt(c.end)}</div></div>
       <div class="sub" style="text-align:right">${lbl}<br>${S.people.length ? survivors(c).length + ' still in' : ''}</div></div>
       <div class="bar"><i style="width:${len ? done / len * 100 : 0}%"></i></div>`;
-    if (!S.people.length) h += '<div class="empty">Add people in Setup to start keeping score.</div>';
     const ppl = [...S.people].sort((a, b) => { const oa = outOf(c, a), ob = outOf(c, b); if (!oa && ob) return -1; if (oa && !ob) return 1; if (oa && ob) return ob.date.localeCompare(oa.date); return a.name.localeCompare(b.name); });
     for (const p of ppl) {
-      const o = outOf(c, p); let pill, btn = '';
+      const o = outOf(c, p), mine = p.user_id === S.me; let pill, btn = '';
       if (o) { pill = `<span class="pill out">Out ${fmt(o.date)}</span>`; btn = `<button class="btn small" data-act="undo" data-c="${c.id}" data-p="${p.id}">Undo</button>`; }
-      else { pill = st === 'over' ? '<span class="pill win">Survived 🏆</span>' : '<span class="pill in">Still in</span>'; if (st !== 'upcoming') btn = `<button class="btn small danger" data-act="out" data-c="${c.id}" data-p="${p.id}">Got me</button>`; }
-      h += `<div class="row"><div class="name"><strong>${esc(p.name)}</strong>${o && o.note ? `<div class="note">${esc(o.note)}</div>` : ''}</div>${pill}${btn}</div>`;
+      else { pill = st === 'over' ? '<span class="pill win">Survived 🏆</span>' : '<span class="pill in">Still in</span>'; if (st !== 'upcoming') btn = `<button class="btn small danger" data-act="out" data-c="${c.id}" data-p="${p.id}">${mine ? 'I heard it' : 'Got them'}</button>`; }
+      h += `<div class="row"><div class="name"><strong>${esc(p.name)}</strong>${mine ? ' <span class="note">(you)</span>' : ''}${o && o.note ? `<div class="note">${esc(o.note)}</div>` : ''}</div>${pill}${btn}</div>`;
     }
     h += '</div>';
   }
@@ -109,7 +153,6 @@ function season(s) {
 }
 
 function allTime() {
-  if (!S.people.length) return '<div class="card empty">Add people in Setup first.</div>';
   const over = S.challenges.filter(c => status(c) === 'over');
   const rows = S.people.map(p => {
     let wins = 0, days = 0;
@@ -132,16 +175,29 @@ function allTime() {
 }
 
 function setup() {
-  let h = `<div class="card"><h3>Group</h3><label for="gname">Group name</label><input id="gname" maxlength="80" value="${esc(S.name)}">
-    <label>Share link</label><div style="display:flex;gap:8px"><input readonly id="shareLink" value="${esc(location.origin + '/g/' + S.code)}"><button class="btn" data-act="copyLink">Copy</button></div></div>`;
-  h += `<div class="card"><div class="meta"><h3>People</h3><button class="btn small primary" data-act="addPerson">+ Add person</button></div>`;
-  if (!S.people.length) h += '<div class="empty">Nobody yet.</div>';
-  for (const p of S.people) h += `<div class="row"><div class="name">${esc(p.name)}</div><button class="btn small" data-act="renamePerson" data-p="${p.id}">Rename</button><button class="btn small danger" data-act="delPerson" data-p="${p.id}">Remove</button></div>`;
+  const link = location.origin + '/join/' + S.invite_code;
+  let h = `<div class="card"><h3>Invite people</h3><div class="sub">Send this link. Anyone who opens it can make an account and join.</div>
+    <div style="display:flex;gap:8px;margin-top:10px"><input readonly id="shareLink" value="${esc(link)}"><button class="btn" data-act="copyLink">Copy</button></div>
+    ${isOwner() ? '<div class="actions" style="justify-content:flex-start"><button class="btn small" data-act="resetInvite">Make a new link</button></div>' : ''}</div>`;
+  h += '<div class="card"><h3>Members</h3><div class="sub">People with accounts in this group.</div>';
+  for (const m of S.members) {
+    const self = m.id === S.me;
+    let btns = '';
+    if (isOwner() && !self) btns = `<button class="btn small" data-act="role" data-u="${m.id}" data-r="${m.role === 'owner' ? 'member' : 'owner'}">${m.role === 'owner' ? 'Make member' : 'Make owner'}</button><button class="btn small danger" data-act="removeMember" data-u="${m.id}">Remove</button>`;
+    h += `<div class="row"><div class="name"><strong>${esc(m.name)}</strong>${self ? ' <span class="note">(you)</span>' : ''}<div class="note">${m.role === 'owner' ? 'Owner' : 'Member'}</div></div>${btns}</div>`;
+  }
+  h += '</div>';
+  h += `<div class="card"><div class="meta"><div><h3>Players</h3><div class="sub">Add people without accounts, like kids.</div></div><button class="btn small primary" data-act="addPerson">+ Add player</button></div>`;
+  for (const p of S.people) h += `<div class="row"><div class="name">${esc(p.name)}${p.user_id ? '' : ' <span class="note">(no account)</span>'}</div><button class="btn small" data-act="renamePerson" data-p="${p.id}">Rename</button>${isOwner() ? `<button class="btn small danger" data-act="delPerson" data-p="${p.id}">Remove</button>` : ''}</div>`;
   h += `</div><div class="card"><div class="meta"><h3>Challenges</h3><button class="btn small primary" data-act="newChallenge">+ New</button></div>`;
   for (const c of [...S.challenges].sort((a, b) => b.season.localeCompare(a.season) || a.name.localeCompare(b.name)))
     h += `<div class="row"><div class="name"><strong>${esc(c.name)}</strong><div class="note">${esc(c.season)} · ${fmt(c.start)} to ${fmt(c.end)}</div></div><button class="btn small" data-act="editChallenge" data-c="${c.id}">Edit</button></div>`;
   if (S.challenges.length) h += `<div style="margin-top:10px"><button class="btn" data-act="newSeason">Copy the latest season to a new season</button></div>`;
-  return h + '</div>';
+  h += '</div>';
+  h += `<div class="card"><h3>Group settings</h3>
+    ${isOwner() ? `<label for="gname">Group name</label><input id="gname" maxlength="80" value="${esc(S.name)}">` : ''}
+    <div class="actions" style="justify-content:flex-start"><button class="btn danger" data-act="leave">Leave group</button>${isOwner() ? '<button class="btn danger" data-act="deleteGroup">Delete group</button>' : ''}</div></div>`;
+  return h;
 }
 
 /* ---------- dialogs ---------- */
@@ -160,21 +216,40 @@ function challengeForm(c, season) {
   <label>What you're avoiding</label><input name="thing" maxlength="200" value="${esc(c.thing)}" placeholder="A song, a word, a food, anything">
   <div class="grid2"><div><label>Starts</label><input type="date" name="start" required value="${esc(c.start)}"></div><div><label>Ends</label><input type="date" name="end" required value="${esc(c.end)}"></div></div>
   <label>Season</label><input name="season" required maxlength="40" value="${esc(c.season)}" placeholder="2026">
-  ${c.id ? `<label style="display:flex;gap:8px;align-items:center;color:var(--out)"><input type="checkbox" name="del" style="width:auto"> Delete this challenge</label>` : ''}`;
+  ${c.id && isOwner() ? `<label style="display:flex;gap:8px;align-items:center;color:var(--out)"><input type="checkbox" name="del" style="width:auto"> Delete this challenge</label>` : ''}`;
 }
 const chFrom = fd => ({ name: fd.get('name').trim(), thing: fd.get('thing').trim(), start: fd.get('start'), end: fd.get('end'), season: fd.get('season').trim() });
+
+function accountDialog() {
+  ask(`<h3 style="margin-top:0">Your account</h3><div class="sub">${esc(ME.email)}</div>
+    <label>Name</label><input name="name" required maxlength="60" value="${esc(ME.name)}">
+    <label>Current password (only to change it)</label><input name="current" type="password" autocomplete="current-password">
+    <label>New password</label><input name="new" type="password" minlength="8" autocomplete="new-password">
+    <div class="actions" style="justify-content:flex-start"><button type="button" class="btn danger" id="signOut">Sign out</button></div>`,
+    async fd => {
+      try {
+        if (fd.get('name').trim() !== ME.name) ME = await api('PATCH', '/me', { name: fd.get('name').trim() });
+        if (fd.get('new')) { await api('POST', '/me/password', { current: fd.get('current'), new: fd.get('new') }); alert('Password changed. Your other devices are signed out.'); }
+        header(S ? S.name : '');
+      } catch (e) { alert(e.message); }
+    });
+  $('#signOut').onclick = async () => { await api('POST', '/auth/logout', {}); go('/'); };
+}
 
 document.addEventListener('click', e => {
   const t = e.target.closest('[data-tab]');
   if (t) { tab = t.dataset.tab; render(); return; }
-  const b = e.target.closest('[data-act]'); if (!b || !S) return;
-  const a = b.dataset.act, c = S.challenges.find(x => x.id === b.dataset.c), p = S.people.find(x => x.id === b.dataset.p);
+  const b = e.target.closest('[data-act]'); if (!b) return;
+  const a = b.dataset.act;
+  if (a === 'account') return accountDialog();
+  if (!S) return;
+  const c = S.challenges.find(x => x.id === b.dataset.c), p = S.people.find(x => x.id === b.dataset.p), m = S.members.find(x => x.id === b.dataset.u);
   if (a === 'out') ask(`<h3 style="margin-top:0">${esc(p.name)} is out</h3><div class="sub">${esc(c.name)}</div>
     <label>When</label><input type="date" name="date" value="${today() < c.end ? today() : esc(c.end)}" min="${esc(c.start)}" max="${esc(c.end)}" required>
     <label>Where (optional)</label><input name="note" maxlength="200" placeholder="Grocery store, car radio…">`,
     fd => act('PUT', `/challenges/${c.id}/outs/${p.id}`, { date: fd.get('date'), note: fd.get('note').trim() }), 'Mark out');
   if (a === 'undo') act('DELETE', `/challenges/${c.id}/outs/${p.id}`);
-  if (a === 'addPerson') ask('<h3 style="margin-top:0">Add person</h3><label>Name</label><input name="name" required maxlength="60">', fd => act('POST', '/people', { name: fd.get('name').trim() }), 'Add');
+  if (a === 'addPerson') ask('<h3 style="margin-top:0">Add player</h3><div class="sub">For someone without an account. People who join with the link are added for you.</div><label>Name</label><input name="name" required maxlength="60">', fd => act('POST', '/people', { name: fd.get('name').trim() }), 'Add');
   if (a === 'renamePerson') ask(`<h3 style="margin-top:0">Rename</h3><label>Name</label><input name="name" required maxlength="60" value="${esc(p.name)}">`, fd => act('PATCH', `/people/${p.id}`, { name: fd.get('name').trim() }));
   if (a === 'delPerson' && confirm(`Remove ${p.name} and all their scores?`)) act('DELETE', `/people/${p.id}`);
   if (a === 'newChallenge') ask(challengeForm(null, b.dataset.season), fd => act('POST', '/challenges', chFrom(fd)), 'Add');
@@ -188,15 +263,26 @@ document.addEventListener('click', e => {
       fd => { tab = fd.get('season').trim(); act('POST', `/seasons/${encodeURIComponent(src)}/copy`, { name: tab }); }, 'Create');
   }
   if (a === 'copyLink') { const i = $('#shareLink'); i.select(); (navigator.clipboard ? navigator.clipboard.writeText(i.value) : Promise.reject()).then(() => { b.textContent = 'Copied'; }, () => document.execCommand('copy')); }
+  if (a === 'resetInvite' && confirm('Make a new join link? The old one will stop working.')) act('POST', '/invite', {});
+  if (a === 'role') act('PATCH', `/members/${m.id}`, { role: b.dataset.r });
+  if (a === 'removeMember' && confirm(`Remove ${m.name} from the group? Their scores stay.`)) act('DELETE', `/members/${m.id}`);
+  if (a === 'leave' && confirm('Leave this group? Your scores stay with the group.'))
+    api('DELETE', `/groups/${S.id}/members/${S.me}`).then(() => go('/'), e => alert(e.message));
+  if (a === 'deleteGroup' && confirm(`Delete ${S.name} and every score in it for everyone? This can’t be undone.`))
+    api('DELETE', `/groups/${S.id}`).then(() => go('/'), e => alert(e.message));
 });
 document.addEventListener('change', e => { if (e.target.id === 'gname') { const g = e.target.value.trim(); if (g && g !== S.name) act('PATCH', '', { name: g }); } });
 
 /* ---------- start ---------- */
 if ('serviceWorker' in navigator) navigator.serviceWorker.register('/sw.js').catch(() => {});
-if (!code) landing();
-else {
-  api('GET', '/' + code).then(load, () => { $('#view').innerHTML = '<div class="card empty">That group link didn’t work. Check it with whoever sent it.</div>'; });
+(async () => {
+  try { ME = await api('GET', '/me'); } catch (e) { ME = null; }
+  if (joinMatch) return joinView(joinMatch[1]);
+  if (!ME) return authView(() => go(location.pathname));
+  if (!groupMatch) return home();
+  try { load(await api('GET', '/groups/' + groupMatch[1])); }
+  catch (e) { header(''); $('#view').innerHTML = '<div class="card empty">You’re not in that group, or it no longer exists. <a href="/">See your groups</a>.</div>'; return; }
   setInterval(() => { if (document.visibilityState === 'visible') refresh(); }, 15000);
   document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') refresh(); });
-}
+})();
 })();

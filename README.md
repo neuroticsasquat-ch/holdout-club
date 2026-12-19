@@ -4,7 +4,10 @@ A small PWA for keeping score on "avoid the thing" challenges with a group of pe
 Whamageddon, the Little Drummer Boy Challenge, or anything else you can avoid for a set
 stretch of days. Whoever runs into the thing is out; whoever lasts to the end survives.
 
-- **Groups:** anyone can start a group and gets a private link (`/g/<code>`). Anyone with the link can keep score, so share it only with your people.
+- **Accounts:** email and password sign-up. Passwords are hashed with scrypt; sessions are HttpOnly cookies that last 90 days.
+- **Groups:** anyone signed in can start a group and becomes its owner. The owner shares a join link (`/join/<code>`); anyone who opens it makes an account (or signs in) and joins as a member. Owners can make a new link, which kills the old one.
+- **Roles:** members keep score, add players and add or edit challenges. Owners can also rename or delete the group, remove players, members and challenges, and make other members owners. A group always keeps at least one owner.
+- **Players:** everyone who joins is a player. You can also add players without accounts, like kids.
 - **Challenges:** a name, the thing to avoid, a start and end date, and a season label. A new group can start with the four Christmas song challenges (Little Drummer Boy, Wham!, Mariah Carey, Darlene Love), Dec 1 to Dec 24.
 - **Scoring:** mark someone out with a date and an optional note. The all-time tab ranks people by challenges survived, with total days lasted as the tiebreaker.
 - **Seasons:** copy last season's challenges forward a year with one button.
@@ -21,7 +24,7 @@ stretch of days. Whoever runs into the thing is out; whoever lasts to the end su
 ```bash
 python -m venv .venv && source .venv/bin/activate
 pip install -r requirements-dev.txt
-uvicorn app.main:app --reload
+COOKIE_SECURE=0 uvicorn app.main:app --reload
 pytest
 ```
 
@@ -47,18 +50,28 @@ python scripts/make_icons.py app/static
 
 All routes return the group's full state after the change.
 
+Writes must send `Content-Type: application/json`; with `SameSite=Lax` cookies that blocks cross-site form posts.
+
 | Method | Path | |
 | --- | --- | --- |
+| POST | `/api/auth/signup` | `{email, name, password}` |
+| POST | `/api/auth/login` / `/api/auth/logout` | |
+| GET / PATCH | `/api/me` | profile and group list |
+| POST | `/api/me/password` | `{current, new}`; signs out other devices |
 | POST | `/api/groups` | `{name, template?: "xmas"}` |
-| GET | `/api/groups/{code}` | full state |
-| GET | `/api/groups/{code}/version` | change counter for polling |
-| PATCH | `/api/groups/{code}` | rename |
-| POST / PATCH / DELETE | `/api/groups/{code}/people[/{id}]` | |
-| POST / PUT / DELETE | `/api/groups/{code}/challenges[/{id}]` | |
-| POST | `/api/groups/{code}/seasons/{season}/copy` | `{name}` of the new season |
-| PUT / DELETE | `/api/groups/{code}/challenges/{cid}/outs/{pid}` | `{date, note}` |
+| GET / PATCH / DELETE | `/api/groups/{id}` | state, rename (owner), delete (owner) |
+| GET | `/api/groups/{id}/version` | change counter for polling |
+| POST | `/api/groups/{id}/invite` | new join link (owner) |
+| GET | `/api/invites/{code}` | public: group name for the join page |
+| POST | `/api/invites/{code}/join` | |
+| PATCH / DELETE | `/api/groups/{id}/members/{uid}` | change role, remove, or leave |
+| POST / PATCH / DELETE | `/api/groups/{id}/people[/{pid}]` | |
+| POST / PUT / DELETE | `/api/groups/{id}/challenges[/{cid}]` | |
+| POST | `/api/groups/{id}/seasons/{season}/copy` | `{name}` of the new season |
+| PUT / DELETE | `/api/groups/{id}/challenges/{cid}/outs/{pid}` | `{date, note}` |
 
 ## Known limits
 
-- No accounts: the group link is the key. Anyone who has it can edit.
-- No rate limiting on group creation. Put it behind Coolify's basic auth or add a limit if you open it to the public.
+- No password reset or email verification yet, because the app doesn't send email. A forgotten password needs a manual reset in the database for now.
+- Log-in and sign-up are rate limited per IP in memory, so the limit resets when the container restarts.
+- Set `COOKIE_SECURE=0` only for local HTTP development; leave it on in production.

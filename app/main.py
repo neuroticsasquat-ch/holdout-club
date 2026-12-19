@@ -2,56 +2,22 @@
 
 from __future__ import annotations
 
-import os
 import secrets
 import sqlite3
 import time
-from contextlib import asynccontextmanager, contextmanager
+from contextlib import asynccontextmanager
 from datetime import date
 from pathlib import Path
-from typing import Iterator
 
-from fastapi import FastAPI, HTTPException
+from fastapi import Depends, FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field, field_validator
 
-DATA_DIR = Path(os.environ.get("DATA_DIR", "./data"))
-DB_PATH = DATA_DIR / "survive.db"
-STATIC_DIR = Path(__file__).parent / "static"
+from . import auth
+from .db import connect, init_db
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS groups (
-    code TEXT PRIMARY KEY,
-    name TEXT NOT NULL,
-    version INTEGER NOT NULL DEFAULT 1,
-    created_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS people (
-    id TEXT PRIMARY KEY,
-    group_code TEXT NOT NULL REFERENCES groups(code) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    created_at REAL NOT NULL
-);
-CREATE TABLE IF NOT EXISTS challenges (
-    id TEXT PRIMARY KEY,
-    group_code TEXT NOT NULL REFERENCES groups(code) ON DELETE CASCADE,
-    name TEXT NOT NULL,
-    thing TEXT NOT NULL DEFAULT '',
-    start TEXT NOT NULL,
-    "end" TEXT NOT NULL,
-    season TEXT NOT NULL
-);
-CREATE TABLE IF NOT EXISTS outs (
-    challenge_id TEXT NOT NULL REFERENCES challenges(id) ON DELETE CASCADE,
-    person_id TEXT NOT NULL REFERENCES people(id) ON DELETE CASCADE,
-    date TEXT NOT NULL,
-    note TEXT NOT NULL DEFAULT '',
-    PRIMARY KEY (challenge_id, person_id)
-);
-CREATE INDEX IF NOT EXISTS people_group ON people(group_code);
-CREATE INDEX IF NOT EXISTS challenges_group ON challenges(group_code);
-"""
+STATIC_DIR = Path(__file__).parent / "static"
 
 XMAS_TEMPLATE = [
     ("Little Drummer Boy Challenge", "Any version of “The Little Drummer Boy”"),
@@ -61,27 +27,12 @@ XMAS_TEMPLATE = [
 ]
 
 
-def init_db() -> None:
-    DATA_DIR.mkdir(parents=True, exist_ok=True)
-    with connect() as db:
-        db.executescript(SCHEMA)
-
-
-@contextmanager
-def connect() -> Iterator[sqlite3.Connection]:
-    conn = sqlite3.connect(DB_PATH)
-    conn.row_factory = sqlite3.Row
-    conn.execute("PRAGMA foreign_keys = ON")
-    conn.execute("PRAGMA journal_mode = WAL")
-    try:
-        yield conn
-        conn.commit()
-    finally:
-        conn.close()
-
-
 def new_id() -> str:
     return secrets.token_urlsafe(9)
+
+
+def new_invite() -> str:
+    return secrets.token_urlsafe(12)
 
 
 # ---------- models ----------
@@ -91,17 +42,41 @@ def _iso(v: str) -> str:
     return v
 
 
+class SignupIn(BaseModel):
+    email: str = Field(min_length=3, max_length=254, pattern=r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
+    name: str = Field(min_length=1, max_length=60)
+    password: str = Field(min_length=8, max_length=200)
+
+
+class LoginIn(BaseModel):
+    email: str = Field(max_length=254)
+    password: str = Field(max_length=200)
+
+
+class ProfileIn(BaseModel):
+    name: str = Field(min_length=1, max_length=60)
+
+
+class PasswordIn(BaseModel):
+    current: str = Field(max_length=200)
+    new: str = Field(min_length=8, max_length=200)
+
+
 class GroupIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
     template: str | None = Field(default=None, description="'xmas' seeds the four Christmas songs")
 
 
-class GroupPatch(BaseModel):
+class NameIn(BaseModel):
     name: str = Field(min_length=1, max_length=80)
 
 
 class PersonIn(BaseModel):
     name: str = Field(min_length=1, max_length=60)
+
+
+class RoleIn(BaseModel):
+    role: str = Field(pattern="^(owner|member)$")
 
 
 class ChallengeIn(BaseModel):
@@ -126,50 +101,86 @@ class OutIn(BaseModel):
     _date = field_validator("date")(_iso)
 
 
-# ---------- helpers ----------
+# ---------- group helpers ----------
 
-def require_group(db: sqlite3.Connection, code: str) -> sqlite3.Row:
-    row = db.execute("SELECT * FROM groups WHERE code = ?", (code,)).fetchone()
+def membership(db: sqlite3.Connection, gid: str, uid: str) -> sqlite3.Row:
+    row = db.execute(
+        "SELECT g.*, m.role FROM groups g JOIN memberships m ON m.group_id = g.id WHERE g.id = ? AND m.user_id = ?",
+        (gid, uid),
+    ).fetchone()
     if row is None:
+        # Same answer for "doesn't exist" and "not yours", so group ids can't be probed.
         raise HTTPException(404, "Group not found.")
     return row
 
 
-def bump(db: sqlite3.Connection, code: str) -> None:
-    db.execute("UPDATE groups SET version = version + 1 WHERE code = ?", (code,))
+def require_owner(m: sqlite3.Row) -> None:
+    if m["role"] != "owner":
+        raise HTTPException(403, "Only a group owner can do that.")
 
 
-def state(db: sqlite3.Connection, code: str) -> dict:
-    g = require_group(db, code)
+def bump(db: sqlite3.Connection, gid: str) -> None:
+    db.execute("UPDATE groups SET version = version + 1 WHERE id = ?", (gid,))
+
+
+def owned(db: sqlite3.Connection, table: str, gid: str, item_id: str) -> sqlite3.Row:
+    row = db.execute(f"SELECT * FROM {table} WHERE id = ? AND group_id = ?", (item_id, gid)).fetchone()
+    if row is None:
+        raise HTTPException(404, "Not found.")
+    return row
+
+
+def owner_count(db: sqlite3.Connection, gid: str) -> int:
+    return db.execute("SELECT COUNT(*) FROM memberships WHERE group_id = ? AND role = 'owner'", (gid,)).fetchone()[0]
+
+
+def state(db: sqlite3.Connection, gid: str, uid: str) -> dict:
+    g = membership(db, gid, uid)
+    members = db.execute(
+        "SELECT u.id, u.name, m.role FROM memberships m JOIN users u ON u.id = m.user_id "
+        "WHERE m.group_id = ? ORDER BY m.joined_at",
+        (gid,),
+    ).fetchall()
     people = db.execute(
-        "SELECT id, name FROM people WHERE group_code = ? ORDER BY created_at", (code,)
+        "SELECT id, name, user_id FROM people WHERE group_id = ? ORDER BY created_at", (gid,)
     ).fetchall()
     challenges = db.execute(
-        'SELECT id, name, thing, start, "end", season FROM challenges WHERE group_code = ?',
-        (code,),
+        'SELECT id, name, thing, start, "end", season FROM challenges WHERE group_id = ?', (gid,)
     ).fetchall()
     outs = db.execute(
         "SELECT o.challenge_id, o.person_id, o.date, o.note FROM outs o "
-        "JOIN challenges c ON c.id = o.challenge_id WHERE c.group_code = ?",
-        (code,),
+        "JOIN challenges c ON c.id = o.challenge_id WHERE c.group_id = ?",
+        (gid,),
     ).fetchall()
     return {
-        "code": g["code"],
+        "id": g["id"],
         "name": g["name"],
         "version": g["version"],
+        "role": g["role"],
+        "invite_code": g["invite_code"],
+        "me": uid,
+        "members": [dict(m) for m in members],
         "people": [dict(p) for p in people],
         "challenges": [dict(c) for c in challenges],
-        "outs": [
-            {"challenge_id": o["challenge_id"], "person_id": o["person_id"], "date": o["date"], "note": o["note"]}
-            for o in outs
-        ],
+        "outs": [dict(o) for o in outs],
     }
 
 
-def owned(db: sqlite3.Connection, table: str, code: str, item_id: str) -> None:
-    row = db.execute(f"SELECT 1 FROM {table} WHERE id = ? AND group_code = ?", (item_id, code)).fetchone()
-    if row is None:
-        raise HTTPException(404, "Not found.")
+def add_member(db: sqlite3.Connection, gid: str, user: sqlite3.Row, role: str) -> None:
+    db.execute(
+        "INSERT INTO memberships (group_id, user_id, role, joined_at) VALUES (?, ?, ?, ?)",
+        (gid, user["id"], role, time.time()),
+    )
+    # Every account in a group is also a player, unless already linked.
+    if not db.execute("SELECT 1 FROM people WHERE group_id = ? AND user_id = ?", (gid, user["id"])).fetchone():
+        db.execute(
+            "INSERT INTO people (id, group_id, user_id, name, created_at) VALUES (?, ?, ?, ?, ?)",
+            (new_id(), gid, user["id"], user["name"], time.time()),
+        )
+
+
+def client_ip(request: Request) -> str:
+    return request.client.host if request.client else "?"
 
 
 # ---------- app ----------
@@ -180,7 +191,8 @@ async def lifespan(_: FastAPI):
     yield
 
 
-app = FastAPI(title="Survive the Season", lifespan=lifespan)
+app = FastAPI(title="Survive the Season", lifespan=lifespan, dependencies=[Depends(auth.require_json)])
+User = Depends(auth.current_user)
 
 
 @app.get("/healthz")
@@ -188,114 +200,272 @@ def healthz() -> dict:
     return {"ok": True}
 
 
-@app.post("/api/groups", status_code=201)
-def create_group(body: GroupIn) -> dict:
-    code = secrets.token_urlsafe(9)
+# --- accounts ---
+
+def me_payload(db: sqlite3.Connection, user: sqlite3.Row) -> dict:
+    groups = db.execute(
+        "SELECT g.id, g.name, m.role FROM memberships m JOIN groups g ON g.id = m.group_id "
+        "WHERE m.user_id = ? ORDER BY g.name COLLATE NOCASE",
+        (user["id"],),
+    ).fetchall()
+    return {"id": user["id"], "email": user["email"], "name": user["name"], "groups": [dict(g) for g in groups]}
+
+
+@app.post("/api/auth/signup", status_code=201)
+def signup(body: SignupIn, request: Request, response: Response) -> dict:
+    auth.auth_limiter.check(client_ip(request))
+    email = body.email.strip().lower()
     with connect() as db:
-        db.execute("INSERT INTO groups (code, name, created_at) VALUES (?, ?, ?)", (code, body.name.strip(), time.time()))
+        if db.execute("SELECT 1 FROM users WHERE email = ?", (email,)).fetchone():
+            raise HTTPException(409, "There's already an account with that email. Try signing in.")
+        uid = new_id()
+        db.execute(
+            "INSERT INTO users (id, email, name, pw_hash, created_at) VALUES (?, ?, ?, ?, ?)",
+            (uid, email, body.name.strip(), auth.hash_password(body.password), time.time()),
+        )
+        auth.start_session(db, response, uid)
+        user = db.execute("SELECT id, email, name FROM users WHERE id = ?", (uid,)).fetchone()
+        return me_payload(db, user)
+
+
+@app.post("/api/auth/login")
+def login(body: LoginIn, request: Request, response: Response) -> dict:
+    auth.auth_limiter.check(client_ip(request))
+    with connect() as db:
+        row = db.execute("SELECT * FROM users WHERE email = ?", (body.email.strip().lower(),)).fetchone()
+        ok = auth.verify_password(body.password, row["pw_hash"] if row else auth._DUMMY_HASH)
+        if not (row and ok):
+            raise HTTPException(401, "That email and password don't match.")
+        auth.start_session(db, response, row["id"])
+        return me_payload(db, row)
+
+
+@app.post("/api/auth/logout")
+def logout(request: Request, response: Response) -> dict:
+    auth.end_session(request, response)
+    return {"ok": True}
+
+
+@app.get("/api/me")
+def me(user=User) -> dict:
+    with connect() as db:
+        return me_payload(db, user)
+
+
+@app.patch("/api/me")
+def update_me(body: ProfileIn, user=User) -> dict:
+    with connect() as db:
+        db.execute("UPDATE users SET name = ? WHERE id = ?", (body.name.strip(), user["id"]))
+        return me_payload(db, db.execute("SELECT id, email, name FROM users WHERE id = ?", (user["id"],)).fetchone())
+
+
+@app.post("/api/me/password")
+def change_password(body: PasswordIn, request: Request, response: Response, user=User) -> dict:
+    auth.auth_limiter.check(client_ip(request))
+    with connect() as db:
+        row = db.execute("SELECT pw_hash FROM users WHERE id = ?", (user["id"],)).fetchone()
+        if not auth.verify_password(body.current, row["pw_hash"]):
+            raise HTTPException(403, "Your current password isn't right.")
+        db.execute("UPDATE users SET pw_hash = ? WHERE id = ?", (auth.hash_password(body.new), user["id"]))
+        db.execute("DELETE FROM sessions WHERE user_id = ?", (user["id"],))  # sign out other devices
+        auth.start_session(db, response, user["id"])
+    return {"ok": True}
+
+
+# --- groups ---
+
+@app.post("/api/groups", status_code=201)
+def create_group(body: GroupIn, user=User) -> dict:
+    gid = new_id()
+    with connect() as db:
+        db.execute(
+            "INSERT INTO groups (id, name, invite_code, created_at) VALUES (?, ?, ?, ?)",
+            (gid, body.name.strip(), new_invite(), time.time()),
+        )
+        add_member(db, gid, user, "owner")
         if body.template == "xmas":
             y = date.today().year
             for name, thing in XMAS_TEMPLATE:
                 db.execute(
-                    'INSERT INTO challenges (id, group_code, name, thing, start, "end", season) VALUES (?,?,?,?,?,?,?)',
-                    (new_id(), code, name, thing, f"{y}-12-01", f"{y}-12-24", str(y)),
+                    'INSERT INTO challenges (id, group_id, name, thing, start, "end", season) VALUES (?,?,?,?,?,?,?)',
+                    (new_id(), gid, name, thing, f"{y}-12-01", f"{y}-12-24", str(y)),
                 )
-        return state(db, code)
+        return state(db, gid, user["id"])
 
 
-@app.get("/api/groups/{code}")
-def get_group(code: str) -> dict:
+@app.get("/api/groups/{gid}")
+def get_group(gid: str, user=User) -> dict:
     with connect() as db:
-        return state(db, code)
+        return state(db, gid, user["id"])
 
 
-@app.get("/api/groups/{code}/version")
-def get_version(code: str) -> dict:
+@app.get("/api/groups/{gid}/version")
+def get_version(gid: str, user=User) -> dict:
     with connect() as db:
-        return {"version": require_group(db, code)["version"]}
+        return {"version": membership(db, gid, user["id"])["version"]}
 
 
-@app.patch("/api/groups/{code}")
-def rename_group(code: str, body: GroupPatch) -> dict:
+@app.patch("/api/groups/{gid}")
+def rename_group(gid: str, body: NameIn, user=User) -> dict:
     with connect() as db:
-        require_group(db, code)
-        db.execute("UPDATE groups SET name = ? WHERE code = ?", (body.name.strip(), code))
-        bump(db, code)
-        return state(db, code)
+        require_owner(membership(db, gid, user["id"]))
+        db.execute("UPDATE groups SET name = ? WHERE id = ?", (body.name.strip(), gid))
+        bump(db, gid)
+        return state(db, gid, user["id"])
 
 
-@app.post("/api/groups/{code}/people", status_code=201)
-def add_person(code: str, body: PersonIn) -> dict:
+@app.delete("/api/groups/{gid}")
+def delete_group(gid: str, user=User) -> dict:
     with connect() as db:
-        require_group(db, code)
+        require_owner(membership(db, gid, user["id"]))
+        db.execute("DELETE FROM groups WHERE id = ?", (gid,))
+    return {"ok": True}
+
+
+@app.post("/api/groups/{gid}/invite")
+def reset_invite(gid: str, user=User) -> dict:
+    """Make a new join link; the old one stops working."""
+    with connect() as db:
+        require_owner(membership(db, gid, user["id"]))
+        db.execute("UPDATE groups SET invite_code = ? WHERE id = ?", (new_invite(), gid))
+        bump(db, gid)
+        return state(db, gid, user["id"])
+
+
+@app.get("/api/invites/{code}")
+def invite_info(code: str) -> dict:
+    """Public: the group name behind a join link, so the join page can show it before sign-in."""
+    with connect() as db:
+        g = db.execute("SELECT id, name FROM groups WHERE invite_code = ?", (code,)).fetchone()
+        if not g:
+            raise HTTPException(404, "That invite link doesn't work anymore. Ask for a new one.")
+        return {"name": g["name"]}
+
+
+@app.post("/api/invites/{code}/join")
+def join(code: str, user=User) -> dict:
+    with connect() as db:
+        g = db.execute("SELECT id FROM groups WHERE invite_code = ?", (code,)).fetchone()
+        if not g:
+            raise HTTPException(404, "That invite link doesn't work anymore. Ask for a new one.")
+        if not db.execute(
+            "SELECT 1 FROM memberships WHERE group_id = ? AND user_id = ?", (g["id"], user["id"])
+        ).fetchone():
+            add_member(db, g["id"], user, "member")
+            bump(db, g["id"])
+        return state(db, g["id"], user["id"])
+
+
+@app.patch("/api/groups/{gid}/members/{uid}")
+def set_role(gid: str, uid: str, body: RoleIn, user=User) -> dict:
+    with connect() as db:
+        require_owner(membership(db, gid, user["id"]))
+        target = membership(db, gid, uid)
+        if target["role"] == "owner" and body.role == "member" and owner_count(db, gid) == 1:
+            raise HTTPException(409, "A group needs at least one owner.")
+        db.execute("UPDATE memberships SET role = ? WHERE group_id = ? AND user_id = ?", (body.role, gid, uid))
+        bump(db, gid)
+        return state(db, gid, user["id"])
+
+
+@app.delete("/api/groups/{gid}/members/{uid}")
+def remove_member(gid: str, uid: str, user=User) -> dict:
+    """Owners can remove anyone; anyone can remove themselves (leave). Their player and scores stay."""
+    with connect() as db:
+        me_m = membership(db, gid, user["id"])
+        if uid != user["id"]:
+            require_owner(me_m)
+        target = membership(db, gid, uid)
+        if target["role"] == "owner" and owner_count(db, gid) == 1:
+            raise HTTPException(409, "Make someone else an owner first.")
+        db.execute("DELETE FROM memberships WHERE group_id = ? AND user_id = ?", (gid, uid))
+        bump(db, gid)
+        if uid == user["id"]:
+            return {"left": True}
+        return state(db, gid, user["id"])
+
+
+# --- players ---
+
+@app.post("/api/groups/{gid}/people", status_code=201)
+def add_person(gid: str, body: PersonIn, user=User) -> dict:
+    """A player without an account, such as a kid."""
+    with connect() as db:
+        membership(db, gid, user["id"])
         db.execute(
-            "INSERT INTO people (id, group_code, name, created_at) VALUES (?,?,?,?)",
-            (new_id(), code, body.name.strip(), time.time()),
+            "INSERT INTO people (id, group_id, name, created_at) VALUES (?,?,?,?)",
+            (new_id(), gid, body.name.strip(), time.time()),
         )
-        bump(db, code)
-        return state(db, code)
+        bump(db, gid)
+        return state(db, gid, user["id"])
 
 
-@app.patch("/api/groups/{code}/people/{pid}")
-def rename_person(code: str, pid: str, body: PersonIn) -> dict:
+@app.patch("/api/groups/{gid}/people/{pid}")
+def rename_person(gid: str, pid: str, body: PersonIn, user=User) -> dict:
     with connect() as db:
-        owned(db, "people", code, pid)
+        membership(db, gid, user["id"])
+        owned(db, "people", gid, pid)
         db.execute("UPDATE people SET name = ? WHERE id = ?", (body.name.strip(), pid))
-        bump(db, code)
-        return state(db, code)
+        bump(db, gid)
+        return state(db, gid, user["id"])
 
 
-@app.delete("/api/groups/{code}/people/{pid}")
-def delete_person(code: str, pid: str) -> dict:
+@app.delete("/api/groups/{gid}/people/{pid}")
+def delete_person(gid: str, pid: str, user=User) -> dict:
     with connect() as db:
-        owned(db, "people", code, pid)
+        require_owner(membership(db, gid, user["id"]))
+        owned(db, "people", gid, pid)
         db.execute("DELETE FROM people WHERE id = ?", (pid,))
-        bump(db, code)
-        return state(db, code)
+        bump(db, gid)
+        return state(db, gid, user["id"])
 
 
-@app.post("/api/groups/{code}/challenges", status_code=201)
-def add_challenge(code: str, body: ChallengeIn) -> dict:
+# --- challenges ---
+
+@app.post("/api/groups/{gid}/challenges", status_code=201)
+def add_challenge(gid: str, body: ChallengeIn, user=User) -> dict:
     body.check()
     with connect() as db:
-        require_group(db, code)
+        membership(db, gid, user["id"])
         db.execute(
-            'INSERT INTO challenges (id, group_code, name, thing, start, "end", season) VALUES (?,?,?,?,?,?,?)',
-            (new_id(), code, body.name.strip(), body.thing.strip(), body.start, body.end, body.season.strip()),
+            'INSERT INTO challenges (id, group_id, name, thing, start, "end", season) VALUES (?,?,?,?,?,?,?)',
+            (new_id(), gid, body.name.strip(), body.thing.strip(), body.start, body.end, body.season.strip()),
         )
-        bump(db, code)
-        return state(db, code)
+        bump(db, gid)
+        return state(db, gid, user["id"])
 
 
-@app.put("/api/groups/{code}/challenges/{cid}")
-def update_challenge(code: str, cid: str, body: ChallengeIn) -> dict:
+@app.put("/api/groups/{gid}/challenges/{cid}")
+def update_challenge(gid: str, cid: str, body: ChallengeIn, user=User) -> dict:
     body.check()
     with connect() as db:
-        owned(db, "challenges", code, cid)
+        membership(db, gid, user["id"])
+        owned(db, "challenges", gid, cid)
         db.execute(
             'UPDATE challenges SET name=?, thing=?, start=?, "end"=?, season=? WHERE id=?',
             (body.name.strip(), body.thing.strip(), body.start, body.end, body.season.strip(), cid),
         )
-        bump(db, code)
-        return state(db, code)
+        bump(db, gid)
+        return state(db, gid, user["id"])
 
 
-@app.delete("/api/groups/{code}/challenges/{cid}")
-def delete_challenge(code: str, cid: str) -> dict:
+@app.delete("/api/groups/{gid}/challenges/{cid}")
+def delete_challenge(gid: str, cid: str, user=User) -> dict:
     with connect() as db:
-        owned(db, "challenges", code, cid)
+        require_owner(membership(db, gid, user["id"]))
+        owned(db, "challenges", gid, cid)
         db.execute("DELETE FROM challenges WHERE id = ?", (cid,))
-        bump(db, code)
-        return state(db, code)
+        bump(db, gid)
+        return state(db, gid, user["id"])
 
 
-@app.post("/api/groups/{code}/seasons/{season}/copy")
-def copy_season(code: str, season: str, body: GroupPatch) -> dict:
+@app.post("/api/groups/{gid}/seasons/{season}/copy")
+def copy_season(gid: str, season: str, body: NameIn, user=User) -> dict:
     """Copy every challenge in `season` into a new season named body.name, dates moved forward a year."""
     with connect() as db:
-        require_group(db, code)
+        membership(db, gid, user["id"])
         rows = db.execute(
-            'SELECT name, thing, start, "end" FROM challenges WHERE group_code = ? AND season = ?', (code, season)
+            'SELECT name, thing, start, "end" FROM challenges WHERE group_id = ? AND season = ?', (gid, season)
         ).fetchall()
         if not rows:
             raise HTTPException(404, "No challenges in that season.")
@@ -309,37 +479,41 @@ def copy_season(code: str, season: str, body: GroupPatch) -> dict:
 
         for r in rows:
             db.execute(
-                'INSERT INTO challenges (id, group_code, name, thing, start, "end", season) VALUES (?,?,?,?,?,?,?)',
-                (new_id(), code, r["name"], r["thing"], shift(r["start"]), shift(r["end"]), body.name.strip()),
+                'INSERT INTO challenges (id, group_id, name, thing, start, "end", season) VALUES (?,?,?,?,?,?,?)',
+                (new_id(), gid, r["name"], r["thing"], shift(r["start"]), shift(r["end"]), body.name.strip()),
             )
-        bump(db, code)
-        return state(db, code)
+        bump(db, gid)
+        return state(db, gid, user["id"])
 
 
-@app.put("/api/groups/{code}/challenges/{cid}/outs/{pid}")
-def mark_out(code: str, cid: str, pid: str, body: OutIn) -> dict:
+# --- outs ---
+
+@app.put("/api/groups/{gid}/challenges/{cid}/outs/{pid}")
+def mark_out(gid: str, cid: str, pid: str, body: OutIn, user=User) -> dict:
     with connect() as db:
-        owned(db, "challenges", code, cid)
-        owned(db, "people", code, pid)
-        c = db.execute('SELECT start, "end" FROM challenges WHERE id = ?', (cid,)).fetchone()
+        membership(db, gid, user["id"])
+        c = owned(db, "challenges", gid, cid)
+        owned(db, "people", gid, pid)
         if not (c["start"] <= body.date <= c["end"]):
             raise HTTPException(422, "That date is outside the challenge.")
         db.execute(
-            "INSERT INTO outs (challenge_id, person_id, date, note) VALUES (?,?,?,?) "
-            "ON CONFLICT(challenge_id, person_id) DO UPDATE SET date = excluded.date, note = excluded.note",
-            (cid, pid, body.date, body.note.strip()),
+            "INSERT INTO outs (challenge_id, person_id, date, note, marked_by) VALUES (?,?,?,?,?) "
+            "ON CONFLICT(challenge_id, person_id) DO UPDATE SET date = excluded.date, note = excluded.note, "
+            "marked_by = excluded.marked_by",
+            (cid, pid, body.date, body.note.strip(), user["id"]),
         )
-        bump(db, code)
-        return state(db, code)
+        bump(db, gid)
+        return state(db, gid, user["id"])
 
 
-@app.delete("/api/groups/{code}/challenges/{cid}/outs/{pid}")
-def undo_out(code: str, cid: str, pid: str) -> dict:
+@app.delete("/api/groups/{gid}/challenges/{cid}/outs/{pid}")
+def undo_out(gid: str, cid: str, pid: str, user=User) -> dict:
     with connect() as db:
-        owned(db, "challenges", code, cid)
+        membership(db, gid, user["id"])
+        owned(db, "challenges", gid, cid)
         db.execute("DELETE FROM outs WHERE challenge_id = ? AND person_id = ?", (cid, pid))
-        bump(db, code)
-        return state(db, code)
+        bump(db, gid)
+        return state(db, gid, user["id"])
 
 
 # ---------- frontend ----------
@@ -359,6 +533,7 @@ def service_worker() -> FileResponse:
 
 
 @app.get("/")
-@app.get("/g/{code}")
-def index(code: str | None = None) -> FileResponse:
+@app.get("/g/{gid}")
+@app.get("/join/{code}")
+def index(gid: str | None = None, code: str | None = None) -> FileResponse:
     return FileResponse(STATIC_DIR / "index.html", headers={"Cache-Control": "no-cache"})
