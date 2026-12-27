@@ -1,14 +1,14 @@
 name: ci
 
+# Pull requests only: main takes changes through a PR with a green `ci`, so a second run after
+# the merge repeats it. Two PRs that pass alone and fail together show on the next PR's run.
 on:
   pull_request:
-  push:
-    branches: [main]
 
-# A newer push to a PR cancels its older run; runs on main are never cancelled.
+# A newer push to a PR cancels its older run.
 concurrency:
-  group: ci-${{ github.event_name == 'pull_request' && github.ref || github.sha }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
