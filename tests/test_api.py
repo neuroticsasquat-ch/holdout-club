@@ -1,5 +1,8 @@
 import importlib
 import re
+import time
+from datetime import date, datetime
+from types import SimpleNamespace
 
 import pytest
 from fastapi.testclient import TestClient
@@ -281,13 +284,23 @@ def subscribe(c, n):
 
 @pytest.fixture()
 def on(monkeypatch):
-    """Set "today" for the app: on(date(2026, 12, 10))."""
+    """Set "today" for the app: on(date(2026, 12, 10)).
+
+    Groups made from then on are created that day too: a board hides the seasons before its
+    group's year, so a real creation time would hide 2026 from 2027 on.
+    """
     import app.challenges as challenges
+    import app.main as main
+    import app.push as push
 
     def set_today(d):
+        noon = datetime(d.year, d.month, d.day, 12, tzinfo=push.app_tz())
+        # Shifted, not frozen: members and kids are listed in the order they were added.
+        shift = noon.timestamp() - time.time()
         monkeypatch.setattr(challenges, "today", lambda: d)
+        monkeypatch.setattr(main, "time", SimpleNamespace(time=lambda: time.time() + shift))
 
-    set_today(__import__("datetime").date(2026, 12, 10))
+    set_today(date(2026, 12, 10))
     return set_today
 
 
@@ -313,8 +326,6 @@ def player(i, subject):
 
 
 def test_floating_dates():
-    from datetime import date
-
     from app import dates
 
     assert dates.easter(2024) == date(2024, 3, 31)
@@ -382,8 +393,6 @@ def test_new_accounts_play_the_four_christmas_challenges(make_client, on):
 
 
 def test_built_ins_restart_every_year(make_client, on):
-    from datetime import date
-
     c = make_client()
     signup(c, "t@example.com")
     on(date(2027, 1, 5))  # 2026 is over, so the next one shows as upcoming
@@ -703,8 +712,6 @@ def test_out_notifies_people_who_share_a_board(make_client, on):
 
 
 def test_start_and_end_notifications(make_client, on):
-    from datetime import date, datetime
-
     import app.challenges as challenges
     import app.push as push
 
@@ -746,8 +753,6 @@ def test_start_and_end_notifications(make_client, on):
 
 
 def test_late_first_deploy_does_not_announce_old_starts(make_client, on):
-    from datetime import datetime
-
     import app.challenges as challenges
     import app.push as push
 
