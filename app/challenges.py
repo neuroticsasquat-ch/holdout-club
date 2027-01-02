@@ -87,13 +87,26 @@ def seasons(c: sqlite3.Row | dict, since: int | None = None) -> list[int]:
     return list(range(first, last + 1))
 
 
+def season_on(c: sqlite3.Row | dict, day: date) -> int:
+    """The season a day belongs to: last year's if it hasn't ended by then (like Dec 20 to Jan 6
+    on January 2), otherwise this year's, whether or not that one is over."""
+    return day.year - 1 if window(c, day.year - 1)[1] >= day else day.year
+
+
 def first_year_for(recurring: bool, start_anchor, start_offset, end_anchor, end_offset) -> int:
-    """A new yearly challenge starts with this year's season, unless it's already over."""
+    """A new yearly challenge starts with the season running now, or else the next one."""
     if not recurring:
         return 0
+    rule = {
+        "recurring": True,
+        "start_anchor": start_anchor,
+        "start_offset": start_offset,
+        "end_anchor": end_anchor,
+        "end_offset": end_offset,
+    }
     t = today()
-    _, end = dates.window(start_anchor, start_offset, end_anchor, end_offset, t.year)
-    return t.year if end >= t else t.year + 1
+    year = season_on(rule, t)
+    return year if window(rule, year)[1] >= t else year + 1
 
 
 def describe(c: sqlite3.Row | dict) -> str:
@@ -267,7 +280,7 @@ def group_board(db: sqlite3.Connection, gid: str, me: str, group_created_at: flo
         else []
     )
     playing = {(r["user_id"], r["challenge_id"]) for r in player_rows}
-    since = datetime.fromtimestamp(group_created_at, push.app_tz()).year
+    created_on = datetime.fromtimestamp(group_created_at, push.app_tz()).date()
     my_plays = plays(db, me)
 
     challenges, instances = [], []
@@ -278,7 +291,7 @@ def group_board(db: sqlite3.Connection, gid: str, me: str, group_created_at: flo
         challenges.append(info)
         subjects = [f"u:{m['id']}" for m in members] + [f"k:{k['id']}" for k in kids]
         res = results_for(db, c["id"], subjects)
-        for year in seasons(c, since):
+        for year in seasons(c, season_on(c, created_on)):
             players = []
             for m in members:
                 s, out = f"u:{m['id']}", res.get((year, f"u:{m['id']}"))
