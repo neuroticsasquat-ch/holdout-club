@@ -286,8 +286,8 @@ def subscribe(c, n):
 def on(monkeypatch):
     """Set "today" for the app: on(date(2026, 12, 10)).
 
-    Groups made from then on are created that day too: a board hides the seasons before its
-    group's year, so a real creation time would hide 2026 from 2027 on.
+    Groups made from then on are created that day too: a board hides the seasons before the one
+    its group was created in, so a real creation time would hide 2026 once that season is over.
     """
     import app.challenges as challenges
     import app.main as main
@@ -462,6 +462,20 @@ def test_create_yearly_challenge_with_floating_dates(make_client, on):
         2027,
         "2027-02-10",
         "2027-03-27",
+    )
+
+
+def test_new_challenge_starts_with_the_season_running_over_new_year(make_client, on):
+    c = make_client()
+    signup(c, "t@example.com")
+    on(date(2027, 1, 2))
+    new_year = yearly(("date:12-20", 0), ("date:01-06", 0))
+    cid = c.post("/api/challenges", json=new_year).json()["id"]
+    mine = next(x for x in c.get("/api/me").json()["challenges"] if x["id"] == cid)
+    assert (mine["current"]["year"], mine["current"]["start"], mine["current"]["end"]) == (
+        2026,
+        "2026-12-20",
+        "2027-01-06",
     )
 
 
@@ -677,6 +691,33 @@ def test_group_challenge_created_on_the_board(make_client, on):
     ch = next(c for c in s["challenges"] if c["id"] == cid)
     assert ch["playing"] is False and ch["mine"] is False  # Tom sees a Join button
     assert [p["subject"] for p in inst(s, cid, 2027)["players"]] == [f"u:{jid}"]
+
+
+def board_years(c, challenge_id):
+    """The seasons of a challenge on the board of a group created now."""
+    r = c.post("/api/groups", json={"name": "Fam", "challenge_ids": [challenge_id]})
+    assert r.status_code == 201, r.text
+    return [i["year"] for i in r.json()["instances"]]
+
+
+def test_new_group_starts_with_the_season_running_over_new_year(make_client, on):
+    c = make_client()
+    signup(c, "t@example.com")
+    new_year = yearly(("date:12-20", 0), ("date:01-06", 0))
+    cid = c.post("/api/challenges", json=new_year).json()["id"]
+    on(date(2027, 1, 2))
+    assert board_years(c, cid) == [2026]
+    on(date(2027, 1, 6))  # its last day
+    assert board_years(c, cid) == [2026]
+    on(date(2027, 1, 7))  # over before the group existed
+    assert board_years(c, cid) == [2027]
+
+
+def test_new_group_keeps_a_season_that_ended_earlier_that_year(make_client, on):
+    c = make_client()
+    signup(c, "t@example.com")
+    on(date(2026, 12, 28))
+    assert 2026 in board_years(c, "wham")
 
 
 # ---------- notifications ----------
